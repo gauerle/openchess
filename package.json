@@ -1,0 +1,14 @@
+{
+  "name": "opening-trainer",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm -r build"
+  }
+}

@@ -1,0 +1,285 @@
+# Opening Trainer — Project Directives
+
+Version 1.1 · 2026-12-03 · Status: approved for version 1 (personal test build)
+
+This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.1:** Python + DuckDB pipeline over Lichess's published datasets (replaces Rust); Milestone 0 and an earlier start of daily use; session items defined; outcomes mapped to FSRS grades; cards = positions with a set of accepted moves; lesson-end rule; target retention; data fallbacks; boost formula; Wikibooks mapping rules; technical specs for the bundle, position keys, storage and review log.
+
+---
+
+## 1. Why this exists
+
+Existing tools each solve part of the problem:
+
+| Tool | What it gets right | What it misses |
+|---|---|---|
+| Listudy | Imports Lichess studies and PGNs, shows comments, drills until it sticks | No real spaced repetition (a 0–5 score per move, no time decay), no point at which a line counts as learned, no limit on when to move on |
+| Chessbook | Coverage goal by rating, FSRS, game feedback, ordering by likelihood × forgetting | No explanations of moves; depth feels unlimited when building by hand |
+| Chessreps | Many ready-made courses, many drill modes | Poor explanations, no opening rationale |
+| Chessable | Written explanations from authors, structured sessions | Paid, follows the author's choices, not your games |
+| Hard Lines | Breadth-first drilling | Small project, no explanations |
+
+**Goal:** one place that tells you **what to study next, when to stop, and why each move is played**, driven by what you actually face in your own games.
+
+## 2. Product principles
+
+1. **Always say why.** Every new item shows the reason it was chosen (e.g. "Faced in 18% of your games at 1500", "You left your prep here twice"). No unexplained choices.
+2. **Clear limits.** A coverage goal decides how deep to go; daily limits decide how much new material per day; an accuracy check decides when to pause new material.
+3. **Explanations come from people, not AI.** No AI-generated notes. Explanations come from open human-written sources and the user's own material (§6). Sentences filled in from game data are allowed only when labelled "from game data".
+4. **Your games decide where to dig.** Where you left your prep is the strongest signal for what to study next.
+5. **Honest numbers.** Show frequencies as "about 1 in N games", based on enough games to be meaningful.
+6. **Test ideas before trusting them.** Scheduling rules that are hypotheses (marked **[H]**) are checked in the learner simulator and later against real review data.
+
+## 3. Decisions log
+
+| # | Decision | Status |
+|---|---|---|
+| D1 | Open source, AGPL-3.0 | Final |
+| D2 | Web first (installable PWA); mobile later through Capacitor | Final |
+| D3 | Version 1 is a personal build for the founder to test; public features come later, built solo day by day | Final |
+| D4 | ECO named lines are the backbone and the lesson names; each user's own moves are chosen within that framework | Final |
+| D5 | No AI-generated explanations | Final |
+| D6 | One card per position at your turn, holding a set of accepted moves; scheduled with FSRS | Final (1.1) |
+| D7 | Study order = one priority score: reach probability × chance you have forgotten it, raised where your games show you left prep (§5.3) | Final |
+| D8 | Order new material by reach probability (breadth-first near the start, deep only where lines are common); each lesson ends at a playable position (§5.3 rule) | Final |
+| D9 | Coverage goal "cover every position seen at least 1 in N games", N set by the user | Final |
+| D10 | Interference: Math Academy's non-interference (space similar new material apart, mix dissimilar material in a session) plus flag similarities while learning; spacing wins over ordering | Final, details are **[H]** |
+| D11 | "My move" choice is a user preference: Practical (default), Engine, Popular, Tricky | Final |
+| D12 | Graph measures: reach probability (summed over all paths, so transpositions count) and position similarity. No betweenness | Final |
+| D13 | Scheduling runs in the browser, local-first; reviews stored as an append-only, versioned log | Final |
+| D14 | Frequency and evaluation data come from Lichess's published CC0 datasets, processed offline with Python + DuckDB; not the live explorer | Final (1.1) |
+| D15 | Study comments from Lichess are never republished to other users without the author's consent | Final (legal) |
+| D16 | Version 1 has no server: game imports, Wikibooks and cloud evaluations are called directly from the browser | Final (1.1) |
+
+## 4. Knowledge model
+
+### 4.1 The position graph
+- **Node = position**, identified by a **position key**: normalised FEN with piece placement, side to move, castling rights and en passant square (only when a capture is actually possible); no move counters. One function in `core` produces keys, and the pipeline uses the same rules (shared test fixtures). Transpositions merge automatically.
+- **Edge = move**, with counts per rating band and per time control, results (win/draw/loss) and the engine evaluation of the resulting position.
+- **ECO labels:** the 3,865 named lines from `lichess-org/chess-openings` (CC0) are replayed into position keys. Named positions become lessons and give every position a readable name.
+- ECO lines stop after a few moves and include both sides' choices, including dubious ones. They name things; they do not choose your moves. Beyond an ECO leaf, continuations come from the frequency data and evaluations.
+
+### 4.2 Your repertoire
+- At **your** turn: one card per position, holding a **set of accepted moves** (usually one). Chosen by the "my move" preference (D11), always editable by hand.
+- At **the opponent's** turn: every reply whose position stays above the coverage goal, weighted by its frequency.
+
+### 4.3 Reach probability
+- Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position (transpositions get their extra weight).
+- Computed by dynamic programming over the graph up to ply 30. Edges that return to a position already on the current path are ignored (no cycles).
+- Example: 1.e4 (100%) … 1…e5 (50%) … 2.Nf3 (100%) … 2…Nc6 (50%) → 25%, about 1 in 4 games.
+
+### 4.4 Data quality rules
+- **Minimum sample:** a frequency needs at least `minGames` games behind it (start at 50).
+- **Fallback when below `minGames`:** merge neighbouring rating bands, then use all ratings, then smooth toward the parent position's distribution.
+- **Separate tables** per time control (bullet, blitz, rapid, classical) and per rating band (200-point bands).
+- **Which time control drives reach:** the user's most-played time control by default; user setting to pick another.
+- **Your own games** add a personal weight to edges, smoothed the same way.
+
+## 5. Learning model
+
+### 5.1 Cards and grading
+- A card is a position at your turn with its set of accepted moves. Progress is shared across repertoires and transpositions. Any accepted move counts as correct. A position counts once toward session size.
+- **Only unassisted moves count.** Auto-played or hinted moves do not update the card.
+- **Soft fail** (from Chessbook): a sound move that is not accepted shows "OK — but your move here is X", counts as a failure, and is retried later in the session without recording the retry.
+
+**Grade mapping**
+
+| Outcome | FSRS grade |
+|---|---|
+| Accepted move, unassisted, first try, within 20 s | Good |
+| Accepted move after more than 20 s, or after a wrong attempt in the same item | Hard |
+| Soft fail, mistake or blunder | Again |
+| Retry later in the same session | Not recorded |
+| Real game: you played your accepted move | Good |
+| Real game: you left your own prep at this card | Again |
+
+"Sound" = within 4% win probability of the engine's best (Lichess's win-probability formula).
+
+### 5.2 Scheduling
+- **FSRS** via `ts-fsrs` (v6), which supports learning and relearning steps natively. Default steps: learning 1 min, 10 min; relearning 10 min.
+- **Target retention** (`requestRetention`): 0.9, user setting.
+- **Default FSRS parameters** until the user has a few hundred reviews; then personalise.
+- Same-day learning-step repetitions do not count toward the accuracy check.
+
+### 5.3 Choosing what to study
+
+**Session item.** An item is one line from the starting position. The moves before the first due card are auto-played without credit. The item runs from the shallowest to the deepest due card on that line. Cards on the way that are not due are graded only if you fail them.
+
+**Session order**
+1. **Due reviews**, ranked by **priority = reach probability × (1 − recall probability) × boost**, presented in repertoire order.
+2. **Compression:** prefer lines that pass through the most due cards. A card counts as due when its recall probability is below `requestRetention`.
+3. **New material**, ranked by reach probability, within the daily limit, subject to the interference rule (§5.4).
+
+**Boost from your games** = 1 + min(2, 0.5 × smoothed count of times you left prep at that position), with game weights halving every 60 days.
+
+**Limits**
+- **Coverage goal (D9):** positions below 1 in N games are never added. Default 1 in 100 for a 1000–1600 player; user setting.
+- **Daily new cards:** default 10. **Session size:** default 10 due positions. Both user settings.
+- **Accuracy check:** if accuracy over the last 50 graded reviews drops below 85%, no new material until it recovers.
+
+**Where a lesson ends** — whichever comes first:
+1. the end of an ECO-named line;
+2. a position where every opponent reply is below the coverage goal;
+3. after 6 of your moves in that lesson.
+
+### 5.4 Interference (D10)
+Math Academy's approach, as described by Justin Skycak: interference is most likely when similar material is learned **at the same time or one right after the other**; it is reduced by **spacing similar material apart** and **mixing dissimilar material in a session**. Reviews are later mixed across many earlier topics.
+
+- **Similarity score** between lines: length of the shared move sequence, same pawn structure, difference in piece placement. Threshold `similarityThreshold` (to tune).
+- **Spacing [H]:** two similar lines are never both new within `interferenceGapDays` (start at 3, from the Underwood & Ekstrand study Skycak cites).
+- **Spacing wins over ordering:** take the highest-reach new item that is not blocked. If every candidate is blocked, allow the top one and show the similarity flag.
+- **Mixed sessions:** new material in a session comes from dissimilar lines where possible.
+- **Flag the similarity while learning:** when a new line resembles a known one, show the difference explicitly ("Same as the Advance Variation until move 6; here the bishop is already on f5, so …c5 comes first").
+- **Confusion:** the move you played is an accepted move of a position whose similarity is at or above the threshold. Graded Again like any failure, with a `confusion` flag that triggers the side-by-side explanation.
+- **Contrast check [H]** (after version 1): show both positions and ask which move goes with which.
+
+### 5.5 Progress
+- **Completion:** share of positions above the coverage goal that have accepted moves.
+- **Mastery:** average of each card's interval on a log scale, capped at 100 days.
+- Always show the **due count** next to mastery.
+
+## 6. Explanations
+
+No AI-written notes (D5). Sources, in order:
+
+| Source | How it is used | Licence / rules |
+|---|---|---|
+| **Wikibooks "Chess Opening Theory"** (2,678 pages, one per move order) | Main public explanation source, mapped to positions | CC BY-SA 4.0 |
+| **The user's own Lichess studies and PGNs** | Imported privately; comments shown only to that user, matched to positions | Fetched by the user's browser; never republished |
+| **Chessbook PGN exports** | Imported privately as a starting repertoire, with any comments | User uploads their own file; never shared |
+| **Studies whose authors opt in** (later) | Shown publicly with credit | Author's explicit consent |
+| **Lichess broadcast annotations** (later) | Public, credited | CC BY-SA; confirm the annotations are covered |
+| **Community comments, pins and votes** (later, public version) | Public | Our own terms; needs moderation |
+
+**Wikibooks rules**
+- Replay each page title (a move order) into a position key; strip `+` and `#` before parsing (titles are inconsistent); merge pages that reach the same position.
+- Skip stub pages shorter than about 300 characters of text.
+- Under every excerpt show: page title, link to the page, link to its history (authors), "CC BY-SA 4.0".
+- Call the MediaWiki API from the browser with `origin=*` and an `Api-User-Agent` header; one request at a time; cache pages in IndexedDB.
+
+**Display rules**
+- Comments are stored by position, so they appear whichever move order reaches it.
+- Pinned comments first, then the source order above.
+- When a position has no explanation, say so, link the nearest explained position, and show model data labelled **"from game data"** (e.g. "Next move at your level: …c5 in 46% of games"). No invented prose.
+
+## 7. Using your games
+- **Lichess:** public game export by username, called from the browser. **Chess.com:** public API by username, called from the browser only when the user asks; store only derived data (deviations, lines faced), not the games.
+- For each game, find where the game left your repertoire and who left it:
+  - **You left your prep:** graded Again on that card (§5.1) and counts toward the boost.
+  - **Opponent played a reply above the coverage goal that you have not prepared:** a gap; goes to the new-material queue.
+  - **Opponent reply below the coverage goal:** ignored unless it happens 2 or more times.
+- **Openings report** screen: lines you face most, where you leave prep, where you lose evaluation.
+
+## 8. "My move" preference (D11)
+
+| Setting | Rule |
+|---|---|
+| **Practical** (default) | Most played move at your rating among moves within 4% win probability of the engine's best |
+| **Engine** | Engine's top move |
+| **Popular** | Most played move at your rating |
+| **Tricky** | Sound moves with a high score at your rating (favours traps) |
+
+Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
+
+## 9. Data pipeline
+- **Sources** (both CC0, on Hugging Face): `Lichess/standard-chess-games` (games with ratings and time control) and `Lichess/chess-position-evaluations` (engine evaluations by FEN). Broadcast games (CC BY-SA) are not used for frequencies.
+- **Tool:** Python + **DuckDB** querying the Parquet files directly: filter by month, rating band and time control; sample 1–2 million games per build; replay the first ~25 moves with `python-chess`.
+- **Scope:** keep only positions that are reached from the ECO tree within a few moves past each ECO line's end.
+- **Evaluations:** join positions to the evaluations dataset by position key. Gaps: Lichess cloud evaluation API from the browser, then Stockfish WASM on demand.
+- **Output (the bundle):** one compressed SQLite file (read in the browser with `sql.js`) per rating band and time control, **at most 5 MB compressed**, with a schema version. The app loads only the bands the user picked; the PWA caches them for offline use.
+- **Refresh:** manual rebuild in version 1; monthly later.
+- **Later option at scale:** Rust (`pgn-reader`) or self-hosted `lila-openingexplorer`.
+- **Checks:** golden tests for position keys, transposition merging and the bundle schema.
+
+## 10. Architecture
+
+| Layer | Choice |
+|---|---|
+| Repository | pnpm workspaces (add Turborepo only if builds get slow) |
+| `packages/core` | TypeScript, no UI: `chessops` (rules, PGN with comments), `ts-fsrs`, position keys, graph, scheduler, grading. Deterministic; takes the clock as input |
+| `packages/sim` | Learner simulator: simulated learners (FSRS as "true" memory) to compare scheduling rules |
+| `apps/web` | React + Vite, PWA, Tailwind, `chessground` board, `sql.js` for the bundle, Stockfish WASM on demand |
+| `tools/pipeline` | Python + DuckDB (§9) |
+| Storage (version 1) | IndexedDB through **Dexie**. Stores: `cards`, `reviewLog`, `repertoire`, `imports`, `explanations`, `settings` |
+| Review log | Append-only. Each entry: `{ v, ts, cardKey, move, grade, assisted, flags, source }` where `source` is drill or game. Card state is always rebuilt by replaying the log. `v` is the log format version, with written migrations |
+| Backup | Export/import of the review log and repertoire as one file |
+| External calls from the browser | Lichess (games, cloud evaluations), Chess.com (games), Wikibooks (MediaWiki API with `origin=*`). All allow cross-origin requests; one request at a time per service |
+| Later backend | Hono on Cloudflare Workers + Neon Postgres + Drizzle; sync = upload of the review log; Better Auth with Lichess OAuth (prototype first) |
+| Hosting | Cloudflare Pages for the app and the data bundles |
+
+## 11. Legal and licensing
+- Project licence **AGPL-3.0**. GPL-3.0 libraries (chessground, chessops, Stockfish) are compatible. Ship Stockfish's licence and source link.
+- Listudy code (AGPL-3.0) may be reused; keep its copyright notices.
+- ECO dataset, Lichess games and evaluations datasets: CC0 (credit anyway). Wikibooks: CC BY-SA 4.0 (credit, link, share-alike for derived text).
+- Lichess API: one request at a time; wait a full minute after a 429 response.
+- Chess.com API: sequential requests; fetch on demand; store only derived data; recheck terms before the public version.
+- Never republish Lichess study comments without author consent (D15).
+
+## 12. Version 1 scope
+
+### Milestone 0 — usable every day
+- Pick an opening by its ECO name; your moves are filled in from a small bundle checked into the repository (one sampled month, one rating band, one time control), editable by hand.
+- Drill screen: FSRS with learning steps, soft fails, grade mapping, credit only for unassisted moves.
+- Coverage goal and daily new-card limit, with the reason shown for every new item.
+- Wikibooks excerpts fetched live, with credit.
+- Local storage with log export. No game import yet.
+
+### Rest of version 1
+- Onboarding: Lichess and/or Chess.com username → import recent games → show what you play and what you face → pick openings (1 White, 1–2 Black).
+- Full bundles per rating band and time control; "my move" preference.
+- Priority score, compression, session items, accuracy check.
+- Private import of Lichess studies, PGNs and Chessbook exports.
+- Openings report and the boost from your games.
+- Interference: similarity score, spacing, similarity flag, confusion flag.
+
+### Out (later)
+- Accounts, sync, backend.
+- Community comments, votes, others' pins, moderation; author opt-in; broadcast annotations.
+- Contrast checks (after the simulator shows they are worth it).
+- Mobile app, model games, training games against a bot.
+
+## 13. Roadmap
+
+| Phase | Outcome |
+|---|---|
+| 0. Foundations | Repository, licence, `core` skeleton with tests, position keys, ECO tree loaded |
+| 1. Small bundle | First small bundle from the pipeline (one month, one band, one time control) |
+| 2. Drill | Repertoire from ECO + bundle; drill screen; grades; learning steps; Wikibooks excerpts → **Milestone 0: daily use starts** |
+| 3. Queue | Session items, priority score, compression, limits, accuracy check, reasons shown |
+| 4. Your games | Lichess/Chess.com import, deviations, openings report, boost |
+| 5. Explanations | Private study/PGN/Chessbook import; Wikibooks mapping improvements |
+| 6. Full data | Bundles for all rating bands and time controls; "my move" preference |
+| 7. Interference | Similarity score, spacing, flags; simulator comparisons |
+| 8. Tuning | Founder's review logs used to tune defaults |
+| 9. Public | Backend, accounts, sync, community features, author opt-in |
+
+## 14. How we work
+- **Solo, day by day**, with Claude Code. Each piece of work starts from this document.
+- **Shape before building:** `/shaping` for each phase, `/breadboarding` to map screens and logic, `writing-plans` to turn a phase into steps.
+- **Test first in `core`:** `/tdd` for the scheduler, graph and grading, plus property-based tests (fast-check) for invariants: replaying the log always gives the same state; normalising a position key twice changes nothing; reach probabilities are consistent across transpositions.
+- **Simulate before changing scheduling rules:** any change to §5 needs a simulator comparison.
+- **End-to-end:** one Playwright smoke test of a full drill, added at Milestone 0.
+- **Prove it works before calling it done** (`verification-before-completion`); debug from the root cause (`systematic-debugging`).
+- **Small changes:** one feature per branch, short pull requests. Keep CLAUDE.md in step with this document.
+
+## 15. Open questions
+1. Default coverage goal and new-card limit per rating — tune with the simulator and the founder's use.
+2. Similarity formula, `similarityThreshold` and `interferenceGapDays`.
+3. Bundle size per rating band in practice; whether 5 MB holds.
+4. How many Wikibooks pages map cleanly once titles are replayed.
+5. Whether 20 s is the right threshold for a Hard grade.
+
+## 16. References
+- Listudy source: https://github.com/ArneVogel/listudy
+- ECO dataset: https://github.com/lichess-org/chess-openings
+- Lichess games dataset: https://huggingface.co/datasets/Lichess/standard-chess-games
+- Lichess evaluations dataset: https://huggingface.co/datasets/Lichess/chess-position-evaluations
+- Lichess API: https://lichess.org/api
+- Chessbook wiki: https://wiki.chessbook.com/
+- Wikibooks Chess Opening Theory: https://en.wikibooks.org/wiki/Chess_Opening_Theory
+- MediaWiki cross-site requests: https://www.mediawiki.org/wiki/API:Cross-site_requests
+- ts-fsrs: https://github.com/open-spaced-repetition/ts-fsrs
+- Skycak, FIRe: https://justinmath.com/individualized-spaced-repetition-in-hierarchical-knowledge-structures/
+- Skycak, non-interference: https://www.justinmath.com/cognitive-science-of-learning-minimizing-associative-interference/
+- Chess.com published-data API: https://www.chess.com/news/view/published-data-api

@@ -1,0 +1,18 @@
+# Node / TypeScript
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+
+# Python (tools/pipeline)
+__pycache__/
+.venv/
+
+# DuckDB and raw data
+*.duckdb
+*.duckdb.wal
+*.parquet
+
+# OS
+.DS_Store
