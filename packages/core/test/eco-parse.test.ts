@@ -33,6 +33,11 @@ describe('parseEcoTsv errors', () => {
     const text = 'eco\tname\tpgn\nA00\tAmar Opening\t1. Nh3\nA00\t1. Nh3\n';
     expect(parseEcoTsv(text, 'x.tsv')).toMatchObject({ ok: false, error: { file: 'x.tsv', line: 3 } });
   });
+
+  it('rejects a row with no moves, naming its line', () => {
+    const text = 'eco\tname\tpgn\nA00\tAmar Opening\t1. Nh3\nA00\tNo moves\t \n';
+    expect(parseEcoTsv(text, 'x.tsv')).toMatchObject({ ok: false, error: { file: 'x.tsv', line: 3 } });
+  });
 });
 
 describe('parseEcoTsv line endings', () => {
@@ -40,6 +45,11 @@ describe('parseEcoTsv line endings', () => {
     const text = readFileSync(new URL('../data/eco/a.tsv', import.meta.url), 'utf8');
     const crlf = text.replace(/\n/g, '\r\n') + '\r\n\r\n';
     expect(parseEcoTsv(crlf, 'a.tsv')).toEqual(parseEcoTsv(text, 'a.tsv'));
+  });
+
+  it('parses a file that starts with a UTF-8 byte-order mark the same as one without', () => {
+    const text = readFileSync(new URL('../data/eco/a.tsv', import.meta.url), 'utf8');
+    expect(parseEcoTsv('\uFEFF' + text, 'a.tsv')).toEqual(parseEcoTsv(text, 'a.tsv'));
   });
 });
 

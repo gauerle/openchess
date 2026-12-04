@@ -48,6 +48,18 @@ describe('buildEcoGraph', () => {
   });
 });
 
+describe('buildEcoGraph ply', () => {
+  it('is the shortest distance from the start even when the shorter line comes later', () => {
+    // The first line returns to the start position before 3. e4, so it reaches e4 at ply 5.
+    const long = line('Line D', '1. Nf3 Nf6 2. Ng1 Ng8 3. e4 e5', 2);
+    const short = line('Line E', '1. e4', 3);
+    const result = buildEcoGraph([long, short]);
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(result.value.nodes.get(keyOf(['e4']))?.ply).toBe(1);
+    expect(result.value.nodes.get(keyOf(['e4', 'e5']))?.ply).toBe(2);
+  });
+});
+
 describe('ECO graph from the vendored data', () => {
   const lines = loadVendoredEco();
   let graph: EcoGraph;

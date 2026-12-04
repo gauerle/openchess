@@ -11,9 +11,13 @@ export interface ReplayError {
   reason: string;
 }
 
-/** Parses one SAN move, ignoring check, mate and annotation suffixes (`+`, `#`, `!`, `?`). */
+/**
+ * Parses one SAN move, ignoring check, mate and annotation suffixes (`+`, `#`, `!`, `?`)
+ * and accepting castling written with zeros (`0-0`, `0-0-0`).
+ */
 export function parseSanLenient(pos: Position, san: string): Move | undefined {
-  return parseSan(pos, san.replace(/[+#!?]+$/, ''));
+  const bare = san.replace(/[+#!?]+$/, '');
+  return parseSan(pos, bare === '0-0' ? 'O-O' : bare === '0-0-0' ? 'O-O-O' : bare);
 }
 
 /**

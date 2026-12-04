@@ -19,10 +19,16 @@ export function positionKey(pos: Position): PositionKey {
   return makeFen(pos.toSetup(), { epd: true }) as PositionKey;
 }
 
-/** Turns a FEN (6 fields) or a key (4 fields) into the position key, validating the position. */
+/**
+ * Turns a standard-chess FEN (6 fields) or a key (4 fields) into the position key,
+ * validating the position. Variant FENs are rejected.
+ */
 export function normaliseKey(fen: string): Result<PositionKey, KeyError> {
   const setup = parseFen(fen.trim().split(/\s+/).join(' '));
   if (setup.isErr) return err({ input: fen, reason: `invalid FEN: ${setup.error.message}` });
+  if (setup.value.pockets || setup.value.remainingChecks) {
+    return err({ input: fen, reason: 'variant FEN (pockets or check counters); only standard chess is supported' });
+  }
   const pos = Chess.fromSetup(setup.value);
   if (pos.isErr) return err({ input: fen, reason: `impossible position: ${pos.error.message}` });
   return ok(positionKey(pos.value));

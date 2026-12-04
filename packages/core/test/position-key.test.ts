@@ -32,6 +32,8 @@ describe('normaliseKey rejects invalid input without throwing', () => {
     ['not a FEN', 'not a fen'],
     ['two white kings', 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNK w - -'],
     ['side not to move is in check', '4k2R/8/8/8/8/8/8/4K3 w - -'],
+    ['crazyhouse pockets', 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[Qq] w KQkq - 0 1'],
+    ['three-check counters', 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 3+3 0 1'],
   ])('%s', (_label, input) => {
     const result = normaliseKey(input);
     expect(result.ok).toBe(false);

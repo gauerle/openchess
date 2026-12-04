@@ -23,6 +23,16 @@ describe('keyAfterMoves', () => {
   });
 });
 
+describe('keyAfterMoves castling notation', () => {
+  it('accepts castling written with zeros', () => {
+    const short = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'];
+    expect(keyAfterMoves([...short, '0-0'])).toEqual(keyAfterMoves([...short, 'O-O']));
+    const long = ['d4', 'd5', 'Nc3', 'Nc6', 'Bf4', 'Bf5', 'Qd2', 'Qd7'];
+    expect(keyAfterMoves([...long, '0-0-0+'])).toEqual(keyAfterMoves([...long, 'O-O-O']));
+    expect(keyAfterMoves([...long, 'O-O-O']).ok).toBe(true);
+  });
+});
+
 describe('replaySan', () => {
   it('leaves the starting position unchanged', () => {
     const start = Chess.default();

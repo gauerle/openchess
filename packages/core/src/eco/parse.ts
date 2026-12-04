@@ -26,7 +26,7 @@ export function sansFromMovetext(pgn: string): string[] {
 
 /** Parses one upstream TSV file (`eco`, `name`, `pgn` columns). */
 export function parseEcoTsv(text: string, file: string): Result<EcoLine[], EcoParseError> {
-  const rows = text.split(/\r?\n/);
+  const rows = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   if (rows[0] !== HEADER) return err({ file, line: 1, reason: `expected header "${HEADER}"` });
   const lines: EcoLine[] = [];
   for (let i = 1; i < rows.length; i++) {
@@ -37,7 +37,9 @@ export function parseEcoTsv(text: string, file: string): Result<EcoLine[], EcoPa
       return err({ file, line: i + 1, reason: `expected 3 tab-separated fields, found ${fields.length}` });
     }
     const [eco, name, pgn] = fields as [string, string, string];
-    lines.push({ eco, name, pgn, sans: sansFromMovetext(pgn), source: { file, line: i + 1 } });
+    const sans = sansFromMovetext(pgn);
+    if (sans.length === 0) return err({ file, line: i + 1, reason: 'line has no moves' });
+    lines.push({ eco, name, pgn, sans, source: { file, line: i + 1 } });
   }
   return ok(lines);
 }

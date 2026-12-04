@@ -50,10 +50,9 @@ export function buildEcoGraph(lines: readonly EcoLine[]): Result<EcoGraph, EcoBu
       const key = positionKey(pos);
       let child = nodes.get(key);
       if (!child) {
-        child = { key, ply: i + 1, edges: [], parents: [] };
+        child = { key, ply: Infinity, edges: [], parents: [] };
         nodes.set(key, child);
       }
-      child.ply = Math.min(child.ply, i + 1);
       const uci = makeUci(move);
       if (!node.edges.some((e) => e.uci === uci)) node.edges.push({ san: edgeSan, uci, to: key });
       if (!child.parents.includes(node.key)) child.parents.push(node.key);
@@ -62,5 +61,24 @@ export function buildEcoGraph(lines: readonly EcoLine[]): Result<EcoGraph, EcoBu
     if (node.opening) return err({ kind: 'duplicate-end', key: node.key, lines: [node.opening, line] });
     node.opening = line;
   }
+  assignShortestPlies(nodes, root);
   return ok({ root, nodes });
+}
+
+/** Sets every node's `ply` to its shortest distance from `root`, breadth-first over the edges. */
+function assignShortestPlies(nodes: Map<PositionKey, EcoNode>, root: PositionKey): void {
+  for (const node of nodes.values()) node.ply = Infinity;
+  const rootNode = nodes.get(root)!;
+  rootNode.ply = 0;
+  const queue = [rootNode];
+  for (let head = 0; head < queue.length; head++) {
+    const node = queue[head]!;
+    for (const edge of node.edges) {
+      const child = nodes.get(edge.to)!;
+      if (child.ply === Infinity) {
+        child.ply = node.ply + 1;
+        queue.push(child);
+      }
+    }
+  }
 }
