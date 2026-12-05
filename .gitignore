@@ -8,6 +8,7 @@ coverage/
 # Python (tools/pipeline)
 __pycache__/
 .venv/
+.pytest_cache/
 
 # DuckDB and raw data
 *.duckdb
