@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.4 · 2026-12-05 · Status: approved for version 1 (personal test build)
+Version 1.5 · 2026-12-05 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.5:** the advantage stop uses the expected score at your rating, a blend of the engine over the replies people play (through a curve fitted on games at your rating) and the results of those games (§4.2; spike findings) (founder, 2026-12-05).
 
 **Changes in 1.4:** the advantage stop becomes a practical evaluation against players at your rating, fitted from data over time (§4.2); when a line stops the app points to the next variation (§4.2); move order: the drill shows when the order of your moves matters and when it does not (§5.1) (founder, 2026-12-05).
 
@@ -71,11 +73,11 @@ Existing tools each solve part of the problem:
 - At **the opponent's** turn: every reply whose position stays above the coverage goal, weighted by its frequency.
 - **Where a line stops** (founder, 2026-12-05):
   - **Repertoire depth:** no cards after your `repertoireDepth`-th move (default 12, at most 15; user setting).
-  - **Advantage stop (practical evaluation):** after your move, the line stops (no opponent replies are followed) when you are likely to win **against players at your rating**, not merely by the engine. Humans at your rating are not perfect, so the decision looks at what they actually play and how those games went. It is a model whose parameters are fitted from data and improve as the bundles grow and as your own games come in (`docs/shaping/spike-practical-evaluation.md`). Version 1, until the fitted model replaces it, stops the line when all of these hold (founder, 2026-12-05):
-    1. **Against the replies people play:** your expected winning chance over the opponent's replies at your rating, each weighted by how often it is played and scored by the engine evaluation after it, is at least `advantageStop` (default 60%, Lichess formula; user setting). Replies with no evaluation are left out; if those left in hold less than half of the games, the line does not stop. With fewer than `minGames` games of replies, the position's own evaluation is used instead.
-    2. **In games at your rating:** your score (wins + half the draws) in the games that reached the position is at least `advantageStop`, when there are at least `minGames` such games; with fewer, this check is skipped.
-    3. **No covered refutation:** every reply that stays above the coverage goal leads to a position the engine scores at 50% or better for you; a covered reply with no evaluation keeps the line going.
+  - **Advantage stop (practical evaluation):** after your move, the line stops (no opponent replies are followed) when you are likely to win **against players at your rating**, not merely by the engine. Humans at your rating are not perfect, so the decision looks at what they actually play and how those games went. It is a model whose parameters are fitted from data and improve as the bundles grow and as your own games come in (`docs/shaping/spike-practical-evaluation.md`). The line stops when both hold (founder, 2026-12-05, from the spike's findings):
+    1. **Expected score at your rating** ≥ `advantageStop` (default 60%; user setting). It blends two estimates of your score from the position after your move. **Prior:** the engine evaluation after each reply people at your rating play, weighted by how often it is played, read through a win curve fitted on games at your rating (at 800–999 an evaluation is worth about 0.6 of what Lichess's curve says); with too few reply games or evaluations, the position's own evaluation through the same curve. **Games:** your wins plus half your draws in the games at your rating that reached the position. Blend = (m × prior + score points) / (m + games), with m fitted from data (60 at 800–999 rapid): with few games the engine leads, with many the games do.
+    2. **No covered refutation:** every reply that stays above the coverage goal leaves you at 50% or better through the fitted curve; a covered reply with no evaluation keeps the line going.
 
+    The curve and m are fitted per bundle (rating band and time control) and are refitted as the bundles grow; your own games join as extra games later.
     A checkmate you deliver always stops a line. The decision belongs to the position, so every move order that reaches it gets the same answer.
   - **When a line stops,** the app says why, with the numbers ("from game data"), and points to the next variation to train: the next lesson in order, or in the line builder the nearest branch of yours still open.
 - **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move.

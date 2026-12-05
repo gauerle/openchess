@@ -35,7 +35,7 @@
 - **Lesson order:** reach descending, then id, except that a lesson never comes before the lesson holding the card its line grows from (so a lesson never waits behind one listed after it).
 - **Advantage stop** (Q6, revised Q8): judged on the position after your move from the bundle only (core sees only the bundle; cloud and Stockfish are for grading): the frequency-weighted engine score over the replies played at 800–999, your game score at 800–999 from your moves into the position (summed over its tree parents), and no covered reply below 50% for you (DIRECTIVES §4.2 1–3). The card whose move stops the line is still a card.
 - **Move order** (Q9, DIRECTIVES §5.1): checked before the slip offer, only for a sound move. The replies are the bundle's moves from the position after your move, most games first. The order does not matter when the most played reply reaches the position of a later step of yours in the item; otherwise it matters (soft fail). Steps skipped in between are not graded; due cards among them stay due. Soundness uses the bundle in Task 12 and the full chain (bundle, cloud, Stockfish) from Task 13.
-- **Practical evaluation** (Q8): Task 5C builds version 1 with all its numbers in one `PracticalParams` object, so the fitted model of `docs/shaping/spike-practical-evaluation.md` can replace it without touching callers. The spike runs before Task 5C (founder, 2026-12-05); Task 5C then builds the model the spike supports.
+- **Practical evaluation** (Q8, Q10, Q11): Task 5C builds the blended model the spike recommends (founder: "build blend"), with the fitted curve and m pinned in core until the pipeline writes them to the bundle.
 - **Line builder** (Q7): replies below the coverage goal are shown greyed and can't be followed (a move chosen there would make no card). Choosing a move there is the same as editing: source `edited`, and a learned card keeps its key and history.
 - **Lessons wait** while their line has a card of yours not yet introduced; lessons don't split unless the daily limit is smaller than the lesson.
 - **A new lesson** is shown move by move (assisted, logged with grade `null` and flag `introduced`), then quizzed unassisted after all of the session's lessons have been shown; that quiz is each card's first graded review.
@@ -275,37 +275,48 @@ Property (real bundle, 20 runs, lessonLength in [1, 12]): every card in exactly 
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well), typecheck.
 - [ ] **Step 5: Commit** `feat(core): lessons by length (§5.3, DIRECTIVES 1.3)`
 
-### Task 5C: Advantage stop against the replies people play (practical evaluation, version 1)
+### Task 5C: Advantage stop by expected score at your rating (blended model)
 
-**Files:** Modify `packages/core/src/repertoire.ts` (`lineStop`), `src/index.ts`, `test/repertoire.test.ts`, `test/repertoire.property.test.ts`, `test/lessons.test.ts` (recorded numbers only).
+From the spike (`docs/shaping/spike-practical-evaluation.md`, findings and recommendation; founder: "build blend").
+
+**Files:** Create `packages/core/src/practical-eval.ts`, `test/practical-eval.test.ts`, `packages/core/data/practical/SOURCE.md`. Modify `src/repertoire.ts` (`lineStop`), `src/index.ts`, `test/repertoire.test.ts`, `test/repertoire.property.test.ts`, `test/lessons.test.ts` (recorded numbers only).
 
 **Interfaces — Produces:**
 ```ts
-export interface PracticalParams { target: number; refutationFloor: number; minEvaluatedShare: number } // version 1: advantageStop, 50, 0.5
-export interface AdvantageCheck { expected?: number; evaluatedShare: number; score?: number; scoreGames: number; refuted: boolean; stops: boolean }
-// expected: win % for you, frequency-weighted over evaluated replies (or the position's own evaluation when replies < minGames)
-// score: your score % in the games that reached the position by your moves (tree parents), when scoreGames ≥ minGames
-// refuted: some reply above the coverage goal scores < 50% for you, or has no evaluation
-export function advantageCheck(data: OpeningData, side: Side, key: PositionKey, reach: number,
-  settings: RepertoireSettings, params: PracticalParams, arrivals: readonly { uci: string; from: PositionKey }[]): AdvantageCheck;
-export function practicalParams(settings: RepertoireSettings): PracticalParams; // version 1 values
+export interface PracticalModel { band: string; timeControl: string; cpClamp: number;
+  k: readonly [number, number, number, number];          // per cp, plies 1–10, 11–20, 21–30, 31+ (31–40's k beyond 40)
+  intercept: Readonly<Record<Side, number>>;             // by side to move
+  m: number; source: string }
+export const PRACTICAL_800_999_RAPID: PracticalModel;    // pinned from run 47579777919 (meta JSON in the spike report, Q6.1)
+export function expectedScore(model: PracticalModel, e: Evaluation, toMove: Side, ply: number): number; // 0–1 for the side to move; cp clamped; mate → ±cpClamp
+export interface PracticalEstimate {
+  prior?: number; priorFrom: 'replies' | 'own' | 'none';  // your expected score from the engine side
+  games: number; points: number;                          // games at your rating that reached the position by your moves; your wins + draws/2
+  expected?: number;                                      // (m × prior + points) / (m + games); with no prior: points / games when games ≥ minGames
+  refutedBy: string[];                                    // covered replies (uci) below 0.5 for you, or without an evaluation
+  stops: boolean }
+export function practicalEstimate(data: OpeningData, model: PracticalModel, side: Side, key: PositionKey, ply: number, reach: number,
+  settings: RepertoireSettings, arrivals: readonly { from: PositionKey; uci: string }[]): PracticalEstimate;
 ```
-`lineStop` returns `'advantage'` when `advantageCheck(...).stops`; `stops` = (checkmate delivered by you) or (`expected ≥ advantageStop` and `evaluatedShare ≥ 0.5` (or the own-evaluation case) and (`score` undefined or `score ≥ advantageStop`) and not `refuted`). Above-goal = `reach × games/Σ ≥ 1/coverage` with Σ ≥ `minGames`. Score from the moves into the position: wins for your side + draws/2 over games, summed over the arrival edges. `advantageStop > 100` is off before any work.
+`key` is the position after your move (opponent to move, at `ply`). Prior from replies: replies with Σ games ≥ `minGames`, those whose target has an evaluation (bundle, else `terminalEvaluation`) holding ≥ half the games; each scored `expectedScore(model, eval, side, ply + 1)`, weighted by games. Else the position's own evaluation: `1 − expectedScore(model, eval, opponent, ply)`. Else no prior. Points from the arrival edges' `white/draws/black` for your side. Covered reply: `reach × games/Σ ≥ 1/coverage` with Σ ≥ `minGames`. `stops` = checkmate delivered by you, or (`expected ≥ advantageStop / 100` and `refutedBy` empty). `advantageStop > 100` is off before any work. `lineStop` returns `'advantage'` when `stops`. The model is chosen by the bundle's `meta` band and time control; with no pinned model for them, the advantage stop is off. `SOURCE.md` records the run, the commit of the analysis and the values, like `data/eco/SOURCE.md`.
 
-- [ ] **Step 1: Failing tests** (fixtures; win % computed with `winPercent` in the test, not hard-coded)
+- [ ] **Step 1: Failing tests** (fixtures; expected values computed in the test from the model, not hard-coded)
 ```ts
-test('a strong best reply no longer decides alone: the replies people play are averaged', ...); // best reply 52% for you (20% of games), the rest 80% → expected ≥ 60 → stops
-test('a covered refutation keeps the line going', ...);    // a reply above the goal at 45% for you → no stop, even with expected ≥ 60
-test('a rare refutation below the goal does not', ...);    // the same reply below the goal → stops
-test('game results at your rating must agree', ...);       // expected 70%, score 52% over 200 games → no stop; score over 30 games → check skipped → stops
-test('half the reply games need an evaluation', ...);      // evaluated replies hold 40% of games → no stop
-test('few reply games fall back to the position evaluation', ...);
+test('expectedScore matches the pinned curve', ...);                  // cp 0 / 100 / 300 at ply 5 and 25 for both sides vs the spike's Q2.3 shape: monotone, side-to-move intercept applied, clamp at 1000, mate → clamp
+test('the prior averages the replies people play', ...);              // replies 80/20 with known evals → prior = weighted expectedScore
+test('few games: the engine leads; many games: the games lead', ...); // same prior; 10 games at 100% vs 1000 games at 52% → expected moves toward the games as m says
+test('a covered refutation keeps the line going', ...);
+test('a rare refutation below the goal does not', ...);
+test('replies with too few evaluated games fall back to the own evaluation', ...);
+test('no evaluation and few games: no stop', ...);
 test('a checkmate you deliver always stops', ...);
-test('real bundle at the defaults', ...);                  // re-record the Task 5A counts and stops for the three picks; record the AdvantageCheck of each 'advantage' card
+test('real bundle at the defaults', ...);                             // re-record the counts and stops of the three picks; record each 'advantage' card's PracticalEstimate
 ```
-Property: for every card with stop `'advantage'`, `advantageCheck` on its target `stops`; for every other card at a followed target, it does not (or `advantageStop > 100`).
+Property: for every card with stop `'advantage'`, `practicalEstimate` on its target `stops`; for every other card whose target's replies are followed, it does not.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well), typecheck.
-- [ ] **Step 5: Commit** `feat(core): advantage stop against the replies played at your rating (§4.2)`
+- [ ] **Step 5: Commit** `feat(core): advantage stop by expected score at your rating (§4.2, blended model)`
+
+Later (not Phase 2): the pipeline writes the fitted model to the bundle's `meta` (`practical_eval`) on each build, and core prefers it to the pinned one.
 
 ### Task 6: Reasons and game-data lines
 
@@ -487,7 +498,7 @@ Openings: side toggle; preview builds the repertoire with the candidate pick add
 
 **Interfaces — Consumes:** `buildSession`, `learningItems`, `startItem`, `playMove`, `answerSlip`, `replay`, `applyEntry`, `setAccepted`. **Produces:** `now(): number` and `localDayStart(now: number): number` in `clock.ts` (the only place the web app reads the time).
 
-Drill: on a move that is not accepted, computes `orderResult` (soundness from the bundle evaluations here; Task 13 adds cloud and Stockfish) and passes it to `playMove`; an `order` effect shows one line per reply: "After {san} ({share}% at your level) you are back in your line" or "… the game leaves your line", plus the engine evaluation of both orders, all ending "(from game data)". Builds the session on entry; runs items through the runner; writes every `log` effect to `reviewLog` and every introduction's accepted moves with `setAccepted(key, accepted, 'introduced')`; board input through chessground (legal moves from chessops); `reveal` shows the accepted move (soft-fail wording comes in Task 13: here "Your move here is X"); reason panel for `new` steps (`aboutOneIn`, lesson name, `reasonText`); progress "N left". When a lesson ends where its line stops, the drill says why ("Line ends: advantage …" with the `advantageCheck` numbers, or "No reply above your goal") and names the next lesson in order. At the end: `learningItems` for cards due now; then Summary (reviewed, learned, failed, and "Next card due in N min" from the states). Home: due count and new cards left today.
+Drill: on a move that is not accepted, computes `orderResult` (soundness from the bundle evaluations here; Task 13 adds cloud and Stockfish) and passes it to `playMove`; an `order` effect shows one line per reply: "After {san} ({share}% at your level) you are back in your line" or "… the game leaves your line", plus the engine evaluation of both orders, all ending "(from game data)". Builds the session on entry; runs items through the runner; writes every `log` effect to `reviewLog` and every introduction's accepted moves with `setAccepted(key, accepted, 'introduced')`; board input through chessground (legal moves from chessops); `reveal` shows the accepted move (soft-fail wording comes in Task 13: here "Your move here is X"); reason panel for `new` steps (`aboutOneIn`, lesson name, `reasonText`); progress "N left". When a lesson ends where its line stops, the drill says why ("Line ends: advantage …" with the `practicalEstimate` numbers: "about {expected}% at your level", and "{points} of {games} games" when there are games, or "No reply above your goal") and names the next lesson in order. At the end: `learningItems` for cards due now; then Summary (reviewed, learned, failed, and "Next card due in N min" from the states). Home: due count and new cards left today.
 
 The founder runs `pnpm --filter @opening-trainer/web exec playwright install chromium` once (a browser download; I won't run it).
 
@@ -548,7 +559,7 @@ export interface PositionView { key: PositionKey; side: Side; turn: 'yours' | 't
   stop?: 'advantage' | 'depth' | 'goal' }   // why no move continues from here: the stop of the card whose move led here, else 'goal' when no reply is in the tree
 export function positionView(data: OpeningData, rep: Repertoire, side: Side, key: PositionKey): PositionView; // moves: games desc, then uci
 ```
-Line builder (`#/build`, opened from the nav at the start for a chosen side, or from a repertoire card row at that card's `path`): board; the line so far as SAN with "Back"; at your turn the moves with share, results (W/D/B %), `formatEval` and win % (from game data), your move marked; "Make this my move" → `setAccepted(key, [uci], 'edited')`, "Also accept", "Remove" (not the last one); choosing a move plays it. At the opponent's turn the replies with share and `aboutOneIn(reach)`; below-goal replies greyed and not clickable. `stop` shows "Advantage: about {expected}% against the replies played at your level; {score}% in {games} games (from game data)" (from `advantageCheck`; the score part only when present), "Depth reached (move {n})" or "No reply above your goal". At a stop, "Next open branch" jumps to the nearest position on the current line with an opponent reply in the tree whose line you have not walked yet (or says the side is complete). The view rebuilds from `useRepertoire` after each change. A card whose accepted move is not in the bundle has no bundle evaluation, so only the depth stop or a finished game (checkmate or stalemate) can stop it; otherwise no reply is followed after it, and `positionView` shows 'goal' there. Review Focus 5: extend the smoke test — after learning, change the first card's move in the builder, then drill: the card keeps its key (same review history) and accepts only the new move.
+Line builder (`#/build`, opened from the nav at the start for a chosen side, or from a repertoire card row at that card's `path`): board; the line so far as SAN with "Back"; at your turn the moves with share, results (W/D/B %), `formatEval` and win % (from game data), your move marked; "Make this my move" → `setAccepted(key, [uci], 'edited')`, "Also accept", "Remove" (not the last one); choosing a move plays it. At the opponent's turn the replies with share and `aboutOneIn(reach)`; below-goal replies greyed and not clickable. `stop` shows "Advantage: about {expected}% at your level; you scored {points} of {games} games here (from game data)" (from `practicalEstimate`; the games part only when there are games), "Depth reached (move {n})" or "No reply above your goal". At a stop, "Next open branch" jumps to the nearest position on the current line with an opponent reply in the tree whose line you have not walked yet (or says the side is complete). The view rebuilds from `useRepertoire` after each change. A card whose accepted move is not in the bundle has no bundle evaluation, so only the depth stop or a finished game (checkmate or stalemate) can stop it; otherwise no reply is followed after it, and `positionView` shows 'goal' there. Review Focus 5: extend the smoke test — after learning, change the first card's move in the builder, then drill: the card keeps its key (same review history) and accepts only the new move.
 
 - [ ] **Step 1: Failing tests** (core, fixtures): moves ordered and `mine` set at your turn; `inTree` and `reach` at the opponent's turn follow the coverage goal; `stop` is `'advantage'`, `'depth'` or `'goal'` in the three cases; `win` is from your side (Black sees 25% where White sees 75%).
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS; extend `e2e/drill.spec.ts` → FAIL; implement the screen → PASS.

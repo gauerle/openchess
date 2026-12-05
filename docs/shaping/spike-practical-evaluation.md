@@ -59,7 +59,7 @@ The spike is complete when we can describe the fitted curve for 800–999 rapid 
 
 Caveats: m and the ramp N are fitted on the test split (one parameter each, slightly optimistic). "Covered reply" used ≥ 5% of a position's reply games as a stand-in for the coverage goal. Evaluations are Lichess's own analysis, not the bundle's deeper cloud evaluations.
 
-## Recommendation for Task 5C (founder to confirm)
+## Recommendation for Task 5C (confirmed by the founder, 2026-12-05: "build blend")
 
 - **Expected score at your rating** for the position after your move = beta-binomial blend: prior mean = replies weighted by how often they are played at your rating, each scored through the fitted 800–999 curve; prior strength m = 60 games; observations = your side's wins + half draws in the games that reached the position. One number, shown as "about X% at your level (from game data)".
 - **Stop** when that number is ≥ `advantageStop` (default 60%) and no covered reply scores below 50% for you through the fitted curve. This replaces version 1's checks 1 and 2; check 3 stays.

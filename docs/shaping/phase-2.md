@@ -175,6 +175,7 @@ All requirements pass; no part is flagged.
 | Q8 | What the advantage stop looks at | **Replies played at your rating and the game results**: the frequency-weighted engine score over the replies, your score in games at 800–999, and no reply above the coverage goal below 50% for you; all at 60%. `DIRECTIVES.md` §4.2 updated (1.4) |
 | Q9 | Interchangeable move orders | **The drill shows when order matters**: a sound other move whose most played reply comes back to a later move of yours in the item counts as correct (flag `order`); otherwise it is a soft fail. Either way the drill lists each reply's share and whether it leads back, from game data, with no prose reasons. `DIRECTIVES.md` §5.1 updated (1.4) |
 | Q10 | How the stop should improve | **A practical evaluation fitted from data**, better as bundles grow and your games come in; version 1 is the Q8 rule with its numbers in one place; research in `spike-practical-evaluation.md` first, before Task 5C (founder: "Research first"). When a line stops, the app says why and points to the next variation. `DIRECTIVES.md` §4.2 updated (1.4) |
+| Q11 | Which model the stop uses (after the spike) | **The blend**: expected score at your rating = engine over the replies people play through a curve fitted at 800–999, blended with the games' results (m = 60); stop at 60% with no covered refutation. `DIRECTIVES.md` §4.2 updated (1.5) |
 
 ## Decisions taken from the directives or the data (not asked)
 
