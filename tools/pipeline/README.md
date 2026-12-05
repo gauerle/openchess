@@ -38,7 +38,7 @@ Parameters live in `pipeline.toml`. Locally you can run the same code on your ow
 | `fetch.py` | Whole-file downloads from Hugging Face, one at a time (DuckDB's range reads over `hf://` hit the rate limit) |
 | `sample.py` | DuckDB filter by time control and rating band; keeps only Elos, result and moves |
 | `count.py` | Replays games; counts positions and in-band moves up to 8 plies past the ECO tree |
-| `evals.py` | Best evaluation per position (deepest, then most nodes) |
+| `evals.py` | Best evaluation per position (deepest, then most nodes, then the line best for the side to move: the dataset stores one row per line) |
 | `bundle.py` | SQLite schema v1, deterministic gzip, at most 5 MB |
 | `build.py` | Runs the steps in order |
 

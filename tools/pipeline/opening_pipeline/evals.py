@@ -11,6 +11,8 @@ from opening_pipeline.db import connect
 from opening_pipeline.fetch import local_files
 
 EVALS_GLOB = "hf://datasets/Lichess/chess-position-evaluations/data/*.parquet"
+# Part of the cache key: bump when the choice of evaluation changes, so old extracts are not reused.
+SELECTION = "best-line-for-mover-v2"
 
 
 @dataclass(frozen=True)
@@ -26,10 +28,20 @@ def _match_fields(fen: str) -> str:
     return f"{fields[0]} {fields[1]} {fields[3]}"
 
 
+def _score_for_mover(cp: int | None, mate: int | None, turn: str) -> int:
+    """A line's score from the side to move's view, for ranking: mating sooner > any cp > being mated later."""
+    sign = 1 if turn == "w" else -1
+    if mate is not None:
+        m = mate * sign
+        return 10**6 - m if m > 0 else -(10**6) - m
+    return (cp or 0) * sign
+
+
 def best_evals(keys: Iterable[str], sources: Sequence[str], cache: Path) -> dict[str, Eval]:
-    """One evaluation per key: deepest, then most nodes, then smallest line. Cached by keys and sources."""
+    """One evaluation per key: deepest, then most nodes, then the line best for the side to move,
+    then smallest line. Cached by keys and sources."""
     wanted = sorted(set(keys))
-    digest = hashlib.sha256("\n".join(wanted + ["--"] + list(sources)).encode()).hexdigest()[:16]
+    digest = hashlib.sha256("\n".join(wanted + ["--", SELECTION] + list(sources)).encode()).hexdigest()[:16]
     cached = cache / f"evals-{digest}.parquet"
     con = connect()
     if not cached.exists():
@@ -50,7 +62,8 @@ def best_evals(keys: Iterable[str], sources: Sequence[str], cache: Path) -> dict
             key = chess.Board(fen).epd()  # cleans castling rights Lichess left in place
             if key not in wanted_set:
                 continue
-            rank = (-depth, -(knodes or 0), line or "")
+            # One analysis is stored as one row per line (multi-PV): keep the line best for the side to move.
+            rank = (-depth, -(knodes or 0), -_score_for_mover(cp, mate, fen.split(" ")[1]), line or "")
             if key not in best or rank < best[key][0]:
                 best[key] = (rank, cp, mate, depth)
         rows = sorted((k, cp, mate, depth) for k, (_, cp, mate, depth) in best.items())

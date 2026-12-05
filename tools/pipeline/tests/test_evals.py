@@ -26,6 +26,31 @@ def test_picks_deepest_then_most_nodes(tmp_path):
     assert evals == {START: Eval(cp=15, mate=None, depth=40), AFTER_E4: Eval(cp=30, mate=None, depth=35)}
 
 
+def test_several_lines_of_one_analysis_keep_the_best_for_the_side_to_move(tmp_path):
+    # One analysis (same depth and nodes) stored as one row per line; the line text must not decide.
+    source = write_evals(tmp_path / "e.parquet", [
+        (START, "a2a3", 40, 500, -10, None),
+        (START, "e2e4", 40, 500, 25, None),   # best for White to move
+        (AFTER_E4, "a7a6", 40, 500, 60, None),
+        (AFTER_E4, "c7c5", 40, 500, 30, None),  # best for Black to move: lowest cp
+    ])
+    evals = best_evals([START, AFTER_E4], [source], tmp_path / "cache")
+    assert evals == {START: Eval(cp=25, mate=None, depth=40), AFTER_E4: Eval(cp=30, mate=None, depth=40)}
+
+
+def test_mate_ranks_by_the_side_to_move(tmp_path):
+    source = write_evals(tmp_path / "e.parquet", [
+        (MATE_POS, "a2a3", 30, 10, 900, None),
+        (MATE_POS, "d1d2", 30, 10, None, 3),
+        (MATE_POS, "d1d8", 30, 10, None, 1),   # mating soonest is best for White to move
+        (AFTER_E4, "a7a6", 30, 10, None, 4),   # White mates: worst for Black to move
+        (AFTER_E4, "c7c5", 30, 10, None, -6),  # Black mates in 6
+        (AFTER_E4, "e7e5", 30, 10, -800, None),
+    ])
+    evals = best_evals([MATE_POS, AFTER_E4], [source], tmp_path / "cache")
+    assert evals == {MATE_POS: Eval(cp=None, mate=1, depth=30), AFTER_E4: Eval(cp=None, mate=-6, depth=30)}
+
+
 def test_mate_score_and_missing_position(tmp_path):
     source = write_evals(tmp_path / "e.parquet", [(MATE_POS, "d1d8", 99, 10, None, 1)])
     evals = best_evals([MATE_POS, START], [source], tmp_path / "cache")
@@ -44,3 +69,11 @@ def test_second_call_uses_cache(tmp_path):
     first = best_evals([START], [source], tmp_path / "cache")
     path.unlink()
     assert best_evals([START], [source], tmp_path / "cache") == first
+
+
+def test_cache_key_includes_the_selection_rule(tmp_path, monkeypatch):
+    source = write_evals(tmp_path / "e.parquet", [(START, "e2e4", 30, 900, 20, None)])
+    best_evals([START], [source], tmp_path / "cache")
+    monkeypatch.setattr("opening_pipeline.evals.SELECTION", "another-rule")
+    best_evals([START], [source], tmp_path / "cache")
+    assert len(list((tmp_path / "cache").glob("evals-*.parquet"))) == 2
