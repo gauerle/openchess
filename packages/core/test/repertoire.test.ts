@@ -3,6 +3,7 @@ import {
   buildEcoGraph,
   buildRepertoire,
   keyAfterMoves,
+  winPercent,
   type AcceptedEntry,
   type Card,
   type EcoGraph,
@@ -27,7 +28,10 @@ function pick(id: number, side: Pick['side'], eco: string, name: string, sans: s
 
 const start = key([]);
 const none = new Map<PositionKey, AcceptedEntry>();
-/** The stop rules are off unless a test turns them on: depth 15 is the most, a stop above 100% never applies. */
+/**
+ * Unless a test sets them: depth 15, the most (it still ends White's tree after the 15th move, at
+ * ply 30, which no fixture here reaches), and an advantage stop above 100%, which never applies.
+ */
 const settings = (coverage: number, minGames = 50, stops: Partial<RepertoireSettings> = {}): RepertoireSettings => ({
   coverage,
   minGames,
@@ -599,32 +603,100 @@ describe('where a line stops (§4.2)', () => {
     expect(rep.cards.get(key(['Nf3', 'e5', 'e4', 'Nc6']))).toMatchObject({ ply: 4, stop: 'depth' });
   });
 
-  it('builds the three picks from the committed bundle at the defaults', () => {
+  it('a position exactly at the advantage stop stops the line, one just below does not', () => {
+    const at = winPercent({ cp: 150, depth: 30 }, 'white');
+    expect(winPercent({ cp: 149, depth: 30 }, 'white')).toBeLessThan(at);
+    const build = (cp: number) =>
+      buildRepertoire(fixtureData(withEvaluation(['e4', 'e5'], 'Nf3', cp)), eco, [kingsPawn], none, settings(100, 50, { advantageStop: at }));
+    expect(build(150).cards.get(key(['e4', 'e5']))!.stop).toBe('advantage');
+    expect(build(150).cards.has(key(['e4', 'e5', 'Nf3', 'Nc6']))).toBe(false);
+    expect(build(149).cards.get(key(['e4', 'e5']))!.stop).toBeUndefined();
+    expect(build(149).cards.has(key(['e4', 'e5', 'Nf3', 'Nc6']))).toBe(true);
+  });
+
+  it('rejects a depth outside 1–15 or that is not whole, and an advantage stop that is NaN', () => {
+    const data = fixtureData(twoLines);
+    for (const depth of [0, 16, 2.5, Number.NaN]) {
+      expect(() => buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { depth }))).toThrow(RangeError);
+    }
+    expect(() => buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { advantageStop: Number.NaN }))).toThrow(
+      RangeError,
+    );
+    for (const depth of [1, 15]) {
+      expect(() => buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { depth }))).not.toThrow();
+    }
+  });
+
+  it('builds the three picks from the committed bundle at the defaults and at depth 4', () => {
     const data = loadBundleData();
     const sicilianPick = pick(1, 'black', 'B20', 'Sicilian Defense', ['e4', 'c5']);
     const queensPawn = pick(1, 'white', 'A40', "Queen's Pawn Game", ['d4']);
-    const measured: Record<string, { cards: number; depth: number; advantage: number; off: number }> = {};
+    const runs = {
+      defaults: { depth: 12, advantageStop: 60 },
+      'depth 4, advantage off': { depth: 4, advantageStop: 101 },
+      'depth 4, advantage 60': { depth: 4, advantageStop: 60 },
+      off: { depth: 15, advantageStop: 101 },
+    };
+    const measured: Record<string, Record<string, [cards: number, depth: number, advantage: number]>> = {};
     for (const [name, p] of [
       ['white 1.e4', kingsPawn],
       ['white 1.d4', queensPawn],
       ['black 1.e4 c5', sicilianPick],
     ] as const) {
-      const rep = buildRepertoire(data, eco, [p], none, settings(100, 50, { depth: 12, advantageStop: 60 }));
-      const off = buildRepertoire(data, eco, [p], none, settings(100));
-      const cards = [...rep.cards.values()];
-      measured[name] = {
-        cards: cards.length,
-        depth: cards.filter((c) => c.stop === 'depth').length,
-        advantage: cards.filter((c) => c.stop === 'advantage').length,
-        off: off.cards.size,
-      };
-      for (const card of cards) expect(Math.floor(card.ply / 2) + 1).toBeLessThanOrEqual(12);
+      measured[name] = {};
+      for (const [run, stops] of Object.entries(runs)) {
+        const cards = [...buildRepertoire(data, eco, [p], none, settings(100, 50, stops)).cards.values()];
+        measured[name][run] = [
+          cards.length,
+          cards.filter((c) => c.stop === 'depth').length,
+          cards.filter((c) => c.stop === 'advantage').length,
+        ];
+        for (const card of cards) expect(Math.floor(card.ply / 2) + 1).toBeLessThanOrEqual(stops.depth);
+      }
     }
-    // At 1 in 100 no line reaches your 12th move; the advantage stop removes 18, 6 and 1 cards.
+    // [cards, with stop 'depth', with stop 'advantage']. At 1 in 100 no line reaches your 12th move.
     expect(measured).toEqual({
-      'white 1.e4': { cards: 46, depth: 0, advantage: 8, off: 64 },
-      'white 1.d4': { cards: 55, depth: 0, advantage: 6, off: 61 },
-      'black 1.e4 c5': { cards: 47, depth: 0, advantage: 4, off: 48 },
+      'white 1.e4': {
+        defaults: [46, 0, 8],
+        'depth 4, advantage off': [43, 18, 0],
+        'depth 4, advantage 60': [36, 10, 8],
+        off: [64, 0, 0],
+      },
+      'white 1.d4': {
+        defaults: [55, 0, 6],
+        'depth 4, advantage off': [45, 14, 0],
+        'depth 4, advantage 60': [42, 11, 5],
+        off: [61, 0, 0],
+      },
+      'black 1.e4 c5': {
+        defaults: [47, 0, 4],
+        'depth 4, advantage off': [37, 12, 0],
+        'depth 4, advantage 60': [37, 8, 4],
+        off: [48, 0, 0],
+      },
     });
+  });
+
+  it('real bundle: a card moving into a position first reached at an earlier ply agrees with its replies', () => {
+    // White 1.e4 at 1 in 2000, depth 5: 1.e4 d5 2.exd5 Qxd5 3.Nc3 Qe6+ 4.Be2 Qc6 5.Bb5 (your 5th
+    // move) reaches the position first reached at ply 7 by your 4th move, whose replies are followed.
+    const data = loadBundleData();
+    const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(2000, 50, { depth: 5 }));
+    const tree = rep.sides.white;
+    const followedFrom = new Set([...tree.parents.values()].flatMap((list) => list.map((p) => p.from)));
+    const plyOf = (k: PositionKey): number => (k === start ? 0 : plyOf(tree.parents.get(k)![0]!.from) + 1);
+    let transposed = 0;
+    for (const card of rep.cards.values()) {
+      const to = data.positions.get(card.key)!.moves.find((m) => m.uci === card.accepted[0])!.to;
+      if (card.stop) expect(followedFrom.has(to)).toBe(false);
+      if (followedFrom.has(to)) expect(card.stop).toBeUndefined();
+      if (tree.reach.has(to) && plyOf(to) < card.ply + 1) {
+        transposed++;
+        expect(Math.floor(card.ply / 2) + 1).toBe(5);
+        expect(followedFrom.has(to)).toBe(true);
+        expect(card.stop).toBeUndefined();
+      }
+    }
+    expect(transposed).toBeGreaterThanOrEqual(1);
   });
 });

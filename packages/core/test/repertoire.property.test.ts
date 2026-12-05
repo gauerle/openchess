@@ -42,9 +42,9 @@ beforeAll(() => {
 });
 
 const pickArb = fc.constantFrom(...picks);
-/** Coverage in [20, 500], depth in [1, 15], advantage stop in {55, …, 90} or off (101). */
+/** Coverage in [20, 2000], depth in [1, 15], advantage stop in {55, …, 90} or off (101). */
 const settingsArb: fc.Arbitrary<RepertoireSettings> = fc.record({
-  coverage: fc.integer({ min: 20, max: 500 }),
+  coverage: fc.integer({ min: 20, max: 2000 }),
   minGames: fc.constant(50),
   depth: fc.integer({ min: 1, max: 15 }),
   advantageStop: fc.oneof(fc.integer({ min: 55, max: 90 }), fc.constant(101)),
@@ -133,7 +133,7 @@ describe('repertoire reach properties (§14)', () => {
           const n = tree.reach.has(to) ? moveNumber(plyOf(to) - 1) : moveNumber(card.ply);
           const win = winAt(to, pick.side);
           const advantage = win !== undefined && win >= settings.advantageStop;
-          expect(card.stop).toBe(advantage ? 'advantage' : n === settings.depth ? 'depth' : undefined);
+          expect(card.stop).toBe(advantage ? 'advantage' : n >= settings.depth ? 'depth' : undefined);
           if (card.stop) stoppedAt.add(to);
         }
         for (const parents of tree.parents.values()) {

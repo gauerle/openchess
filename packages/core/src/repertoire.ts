@@ -103,6 +103,9 @@ export interface Repertoire {
 /** Reach is computed layer by layer up to this ply (DIRECTIVES.md §4.3). */
 export const PLY_CAP = 30;
 
+/** The largest repertoire depth, in your moves (DIRECTIVES.md §4.2). */
+const MAX_DEPTH = 15;
+
 interface LineMove {
   uci: string;
   san: string;
@@ -229,7 +232,11 @@ function lineStop(
   ply: number,
   to: PositionKey | undefined,
 ): LineStop | undefined {
-  const evaluation = to && (data.positions.get(to)?.evaluation ?? terminalEvaluation(to));
+  // Above 100% the advantage stop never applies: skip reading the evaluation.
+  const evaluation =
+    settings.advantageStop <= 100 && to !== undefined
+      ? (data.positions.get(to)?.evaluation ?? terminalEvaluation(to))
+      : undefined;
   if (evaluation && winPercent(evaluation, side) >= settings.advantageStop) return 'advantage';
   if (moveNumber(ply) >= settings.depth) return 'depth';
   return undefined;
@@ -256,6 +263,8 @@ function compareUci(a: string, b: string): number {
  * Where a line stops (§4.2): no replies are followed after your `depth`-th move, nor from a
  * position after your move whose evaluation gives you at least `advantageStop` percent. That
  * position stays in the tree, and the card whose move reaches it carries the `stop`.
+ *
+ * Throws a `RangeError` when `depth` is not a whole number from 1 to 15, or `advantageStop` is NaN.
  */
 export function buildRepertoire(
   data: OpeningData,
@@ -264,6 +273,10 @@ export function buildRepertoire(
   accepted: ReadonlyMap<PositionKey, AcceptedEntry>,
   settings: RepertoireSettings,
 ): Repertoire {
+  if (!Number.isInteger(settings.depth) || settings.depth < 1 || settings.depth > MAX_DEPTH) {
+    throw new RangeError(`depth must be a whole number from 1 to ${MAX_DEPTH}, got ${settings.depth}`);
+  }
+  if (Number.isNaN(settings.advantageStop)) throw new RangeError('advantageStop must be a number, got NaN');
   const ordered = [...picks].sort((a, b) => a.id - b.id);
   const cards = new Map<PositionKey, Card>();
   const conflicts: Conflict[] = [];
