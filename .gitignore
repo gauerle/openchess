@@ -16,3 +16,6 @@ __pycache__/
 
 # OS
 .DS_Store
+
+# Pipeline caches (filtered games, evaluation extracts)
+tools/pipeline/cache/
