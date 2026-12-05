@@ -148,7 +148,8 @@ No breadboard: Phase 1 has no screens.
 | Decision | Basis |
 |----------|-------|
 | Month 2025-09 | Latest month published (F1); §9 "one sampled month" |
-| 1,500,000 games after filtering | §9 "sample 1–2 million games per build" after the band and time-control filter |
+| Every matching game in 2025-09 (≈ 1.17 M) | Founder's decision after F7: 1.5 M would need more than one month |
+| Build runs on GitHub Actions (manual workflow), not on the founder's Mac | Founder's decision after F7/F8: keep ~57 GB of games and ~11 GB of evaluations off the local connection |
 | Time-control categories from `TimeControl` with Lichess's rule (estimated seconds = base + 40 × increment; bullet < 180, blitz < 480, rapid < 1500, classical ≥ 1500) | Matches the categories Lichess shows |
 | Python 3.12 venv + pip with pinned `requirements.txt`; DuckDB as a Python package (the CLI is optional) | Uses what is installed (F5); no new tool |
 | gzip compression (`.sqlite.gz`) | Browsers decompress it natively (`DecompressionStream`) |

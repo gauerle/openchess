@@ -12,14 +12,14 @@
 
 ## Global Constraints
 
-- Build parameters (all in `tools/pipeline/pipeline.toml`): `month = "2025-09"`, `rating_band = [800, 1000]` (lower inclusive, upper exclusive), `time_control = "rapid"`, `sample_games = 1500000`, `plies_past_eco = 8`, `max_bundle_bytes = 5000000`.
+- Build parameters (all in `tools/pipeline/pipeline.toml`): `month = "2025-09"`, `rating_band = [800, 1000]` (lower inclusive, upper exclusive), `time_control = "rapid"`, `sample_games = 0` (0 = every matching game in the month, about 1.17 M; founder's decision after F7), `plies_past_eco = 8`, `max_bundle_bytes = 5000000`.
 - Rapid = estimated seconds `base + 40 × increment` in `[480, 1500)`; `TimeControl` values that don't parse (e.g. `-`) are excluded.
 - Position key = python-chess `board.epd()` (default `en_passant="legal"`). It must equal every `key` in `fixtures/position-keys.json`.
 - ECO input = `packages/core/data/eco/*.tsv`; never a copy.
 - The bundle contains no usernames, game links, dates or other per-game data. It holds only aggregate counts, keys, moves and evaluations.
 - Same inputs → byte-identical `.sqlite.gz` (rows in key order, gzip `mtime=0`, no timestamps in `meta`).
 - Credit in `meta` and docs: "Lichess games and evaluations datasets (CC0); ECO names from lichess-org/chess-openings (CC0)".
-- Downloads happen only in Task 1 (spike, under 2 GB) and Task 9 (the real build), each within the limits approved with this plan. If a measured estimate is over its limit, stop and ask.
+- The real build runs only on GitHub Actions (founder's decision, 2026-12-05): the founder's Mac never downloads the month or the evaluations. Local runs use small fixture files only.
 - No AI-generated chess explanations (principle 3). Test data uses move sequences only.
 - One commit per task on branch `phase-1`, created from `phase-0`. Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Run each task's verification and show its output before committing.
 
@@ -147,12 +147,13 @@ Rules (from the shaping doc, P5):
 
 **Interfaces:**
 - `BuildConfig` (frozen dataclass with the Global Constraints fields) and `load_config(path: Path) -> BuildConfig` (stdlib `tomllib`).
-- `sample_games(files: Sequence[str], config: BuildConfig, out: Path) -> int`: for each file in the given order, select `WhiteElo, BlackElo, Result, movetext` where the time control is in the category (SQL version of Task 4's rule, using `TRY_CAST`) and at least one Elo is in the band, ordered by `file_row_number`. Append rows until `config.sample_games` is reached. Writes Parquet to `out` and returns the row count.
+- `sample_games(files: Sequence[str], config: BuildConfig, out: Path) -> int`: for each file in the given order, select `WhiteElo, BlackElo, Result, movetext` where the time control is in the category (SQL version of Task 4's rule, using `TRY_CAST`) and at least one Elo is in the band, ordered by `file_row_number`. Append rows until `config.sample_games` is reached (`0` = no limit, read every file). Writes Parquet to `out` and returns the row count.
 - `month_files(month: str) -> list[str]`: the `hf://datasets/Lichess/standard-chess-games/data/year=YYYY/month=MM/train-*.parquet` paths, sorted by name, listed with DuckDB's `glob()`.
 
 - [ ] **Step 1: Failing tests** on two small local Parquet files written in the test with DuckDB (`COPY ... TO`):
   - `test_filters_band_and_time_control`: rows with Elos 850/1500 rapid (kept), 1500/1600 rapid (dropped), 850/900 blitz (dropped), NULL/1500 rapid (dropped, Review Focus 3), 900/`-` correspondence (dropped).
   - `test_takes_first_n_in_file_order`: with `sample_games=3` over two files of 2 matching rows each → the 2 rows of file 1 then the first row of file 2, in that order.
+  - `test_zero_means_every_matching_game`: with `sample_games=0` → all 4 rows.
   - `test_output_has_no_personal_columns`: the output Parquet has exactly the columns `WhiteElo, BlackElo, Result, movetext`.
 - [ ] **Step 2:** Run. Expected: FAIL, import error.
 - [ ] **Step 3:** Implement `config.py`, `sample.py`, `pipeline.toml`.
@@ -194,11 +195,13 @@ Rules (from the shaping doc, P5):
 - [ ] **Step 4: Verify:** pass.
 - [ ] **Step 5: Commit** `feat(pipeline): deterministic gzip SQLite bundle writer`.
 
-### Task 9: Build the first bundle
+### Task 9: Build the first bundle on GitHub Actions
 
-**Files:** Create `opening_pipeline/build.py`, `tests/test_built_bundle.py`, `data/bundles/2025-09-800-rapid.sqlite.gz`; rewrite `tools/pipeline/README.md`; modify `CLAUDE.md` (pipeline commands, bundle path), `README.md` (data credits).
+**Files:** Create `opening_pipeline/build.py`, `tests/test_built_bundle.py`, `.github/workflows/build-bundle.yml`; rewrite `tools/pipeline/README.md`; modify `CLAUDE.md` (pipeline commands, bundle path, how to run the workflow), `README.md` (data credits). The bundle `data/bundles/2025-09-800-rapid.sqlite.gz` is committed by the workflow.
 
-**Interfaces:** `python -m opening_pipeline.build --config pipeline.toml` runs config → `month_files` → `sample_games` (cached) → `build_eco_tree` → `count_games` → `best_evals` (cached) → `write_bundle`, printing each step's counts and timings.
+**Interfaces:**
+- `python -m opening_pipeline.build --config pipeline.toml [--cache DIR]` runs config → `month_files` → `sample_games` (cached) → `build_eco_tree` → `count_games` (multiprocessing over the runner's cores, merged deterministically) → `best_evals` (cached) → `write_bundle`, printing each step's counts and timings.
+- Workflow `build-bundle.yml`: trigger `workflow_dispatch` only, `ubuntu-latest`, `permissions: contents: write`, 6 h timeout. Steps: checkout → Python 3.12 → `pip install -r requirements.txt` → `pytest` → `actions/cache` on `tools/pipeline/cache` keyed by a hash of `pipeline.toml` → build → build again from cache and `cmp` the two bundles → `pytest tests/test_built_bundle.py` → commit the bundle to the branch the workflow ran on (`github-actions[bot]`, message with the build summary) → upload the build log as an artifact.
 
 - [ ] **Step 1: Failing test** `tests/test_built_bundle.py` (golden, skipped with a clear reason if the bundle file is absent):
   - size ≤ 5,000,000 bytes; `meta` has `month=2025-09`, `rating_band=800-1000`, `time_control=rapid`, `plies_past_eco=8`, `schema_version=1`, `games_used`, `games_skipped`, and the credit line;
@@ -206,8 +209,8 @@ Rules (from the shaping doc, P5):
   - every key in `positions` round-trips through `chess.Board(key).epd()` unchanged;
   - no personal data, checked structurally: `meta` has only the expected keys; every `moves.uci` matches `^[a-h][1-8][a-h][1-8][qrbn]?$`; every `moves.san` equals `board.san(move)` replayed from `from_key`, and the move leads to `to_key`. No other text columns exist;
   - the share of positions with an evaluation is printed, and must be > 0.
-- [ ] **Step 2:** Run it before building. Expected: SKIPPED (bundle absent).
-- [ ] **Step 3:** Implement `build.py`, then run the build within the download limits approved with this plan. Record timings and sizes.
-- [ ] **Step 4: Verify:** `pytest` all pass (the golden test is now active); run the build a second time from cache and `cmp` the two bundles (byte-identical); `pnpm test` still passes (core unaffected).
-- [ ] **Step 5:** Update the READMEs and `CLAUDE.md`.
-- [ ] **Step 6: Commit** `feat(pipeline): first small bundle (2025-09, 800–999, rapid)`. The commit body includes sample size, games skipped, positions, moves, evaluation coverage, threshold and size.
+- [ ] **Step 2:** Run locally. Expected: SKIPPED (bundle absent).
+- [ ] **Step 3:** Implement `build.py` and the workflow. Local smoke test: run `build.py` against the Task 6/7 fixture Parquet files (a `--games`/`--evals` override for local sources) and check that it writes a bundle that passes `test_built_bundle.py` checks other than the `meta` values.
+- [ ] **Step 4:** Update the READMEs and `CLAUDE.md`. Commit `feat(pipeline): bundle build and GitHub Actions workflow`.
+- [ ] **Step 5 (founder):** Create a public GitHub repository, push `phase-1`, and run the "Build bundle" workflow on it.
+- [ ] **Step 6: Verify:** pull the bot's commit; locally `pytest` (the golden test is now active) and `pnpm test` pass; report the workflow's summary (games used and skipped, positions, moves, evaluation coverage, threshold, size, run time).
