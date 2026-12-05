@@ -15,6 +15,9 @@ def test_committed_bundle():
     assert {k: meta[k] for k in ("month", "rating_band", "time_control", "plies_past_eco", "schema_version")} == {
         "month": "2025-09", "rating_band": "800-1000", "time_control": "rapid", "plies_past_eco": "8", "schema_version": "1",
     }
+    skipped = int(meta["games_skipped"]) / int(meta["games_sampled"])
+    print(f"games skipped (unreadable moves): {skipped:.3%}")
+    assert skipped < 0.001  # 14.5% once, when annotation glyphs ("e4?!") were not stripped
     share = evaluation_share(BUNDLE)
     print(f"positions with an evaluation: {share:.1%}")
     assert share > 0

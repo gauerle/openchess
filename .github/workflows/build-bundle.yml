@@ -33,7 +33,8 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Test the pipeline
-        run: pytest
+        # The committed bundle is checked after the rebuild, not here: a wrong bundle must not block its own fix.
+        run: pytest --ignore tests/test_built_bundle.py
 
       - name: Restore caches (filtered games, evaluation extract)
         uses: actions/cache@v6
