@@ -7,6 +7,10 @@ name: "Research: practical evaluation"
 
 on:
   workflow_dispatch:
+  # Hand runs need this file on the default branch; until then, a push that changes it runs it on phase-2.
+  push:
+    branches: [phase-2]
+    paths: [.github/workflows/research-practical-eval.yml]
 
 permissions:
   contents: read
