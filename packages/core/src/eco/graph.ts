@@ -66,6 +66,14 @@ export function buildEcoGraph(lines: readonly EcoLine[]): Result<EcoGraph, EcoBu
   return ok({ root, nodes });
 }
 
+/**
+ * A name lookup over the graph: the name of the ECO line ending exactly at `key`, if any. An empty
+ * name counts as no name.
+ */
+export function ecoNameAt(eco: EcoGraph): (key: PositionKey) => string | undefined {
+  return (key) => eco.nodes.get(key)?.opening?.name || undefined;
+}
+
 /** Sets every node's `ply` to its shortest distance from `root`, breadth-first over the edges. */
 function assignShortestPlies(nodes: Map<PositionKey, EcoNode>, root: PositionKey): void {
   for (const node of nodes.values()) node.ply = Infinity;

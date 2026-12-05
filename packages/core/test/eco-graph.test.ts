@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { buildEcoGraph, keyAfterMoves, sansFromMovetext, type EcoGraph, type EcoLine, type PositionKey } from '../src/index';
+import { buildEcoGraph, ecoNameAt, keyAfterMoves, sansFromMovetext, type EcoGraph, type EcoLine, type PositionKey } from '../src/index';
 import { loadVendoredEco } from './eco-data';
 
 /** A hand-made line for tests: neutral names, code X00. */
@@ -68,6 +68,20 @@ describe('buildEcoGraph ply', () => {
     if (!result.ok) throw new Error(JSON.stringify(result.error));
     expect(result.value.nodes.get(keyOf(['e4']))?.ply).toBe(1);
     expect(result.value.nodes.get(keyOf(['e4', 'e5']))?.ply).toBe(2);
+  });
+});
+
+describe('ecoNameAt', () => {
+  it('gives the name of the line ending exactly at a position; an empty name counts as none', () => {
+    const result = buildEcoGraph([line('', '1. e4', 2), line('Line A', '1. e4 e5', 3), line('Line B', '1. e4 e5 2. Nf3 Nc6', 4)]);
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const nameAt = ecoNameAt(result.value);
+    expect(nameAt(keyOf([]))).toBeUndefined();
+    expect(nameAt(keyOf(['e4']))).toBeUndefined();
+    expect(nameAt(keyOf(['e4', 'e5']))).toBe('Line A');
+    expect(nameAt(keyOf(['e4', 'e5', 'Nf3']))).toBeUndefined(); // on a line, not at its end
+    expect(nameAt(keyOf(['e4', 'e5', 'Nf3', 'Nc6']))).toBe('Line B');
+    expect(nameAt(keyOf(['d4']))).toBeUndefined(); // not in the graph
   });
 });
 

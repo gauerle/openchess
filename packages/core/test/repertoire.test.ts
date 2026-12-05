@@ -7,6 +7,7 @@ import {
   type AcceptedEntry,
   type Card,
   type EcoGraph,
+  type EcoLine,
   type Pick,
   type PositionKey,
   type Repertoire,
@@ -384,6 +385,17 @@ describe('buildRepertoire', () => {
     expect(rep.cards.get(key(['e4', 'e5', 'Nf3', 'Nc6']))!.name).toBe("King's Knight Opening: Normal Variation");
     expect(rep.cards.get(key(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'h6']))!.name).toBe('Italian Game: Anti-Fried Liver Defense');
     expect(rep.cards.get(key(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'h5']))!.name).toBe('Italian Game');
+  });
+
+  it('treats an empty ECO name as no name and keeps the name from before it', () => {
+    const line = (name: string, sans: string[]): EcoLine =>
+      ({ eco: 'X00', name, pgn: sans.join(' '), sans, source: { file: 'x.tsv', line: 2 } });
+    const named = buildEcoGraph([line('Line A', ['e4']), line('', ['e4', 'e5']), line('', ['e4', 'c5'])]);
+    if (!named.ok) throw new Error(JSON.stringify(named.error));
+    const rep = buildRepertoire(e4Replies, named.value, [kingsPawn], none, settings(100));
+    expect(rep.cards.get(start)!.name).toBe('');
+    expect(rep.cards.get(key(['e4', 'e5']))!.name).toBe('Line A');
+    expect(rep.cards.get(key(['e4', 'c5']))!.name).toBe('Line A');
   });
 
   it('makes a card from a picked move where the bundle has no moves', () => {

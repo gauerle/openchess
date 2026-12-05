@@ -3,7 +3,7 @@ export { normaliseKey, positionKey, type KeyError, type PositionKey } from './po
 export { keyAfterMoves, replaySan, type ReplayError } from './replay';
 export { normaliseUci, standardUci } from './uci';
 export { parseEcoTsv, sansFromMovetext, type EcoLine, type EcoParseError } from './eco/parse';
-export { buildEcoGraph, type EcoBuildError, type EcoEdge, type EcoGraph, type EcoNode } from './eco/graph';
+export { buildEcoGraph, ecoNameAt, type EcoBuildError, type EcoEdge, type EcoGraph, type EcoNode } from './eco/graph';
 export {
   openingDataFromRows,
   sideToMove,
@@ -31,4 +31,4 @@ export {
   type RepertoireSettings,
   type SideTree,
 } from './repertoire';
-export { LESSON_CAP, splitLessons, type Lesson } from './lessons';
+export { DEFAULT_LESSON_LENGTH, MAX_LESSON_LENGTH, splitLessons, type Lesson } from './lessons';

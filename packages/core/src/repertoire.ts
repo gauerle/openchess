@@ -2,7 +2,7 @@ import { Chess, normalizeMove } from 'chessops/chess';
 import { parseFen } from 'chessops/fen';
 import { makeSan } from 'chessops/san';
 import { parseUci } from 'chessops/util';
-import type { EcoGraph } from './eco/graph';
+import { ecoNameAt, type EcoGraph } from './eco/graph';
 import { sideToMove, terminalEvaluation, winPercent, type OpeningData, type Side } from './opening-data';
 import { positionKey, type PositionKey } from './position-key';
 import { practicalMove, type MoveReason } from './practical';
@@ -54,7 +54,10 @@ export interface Card {
   ply: number;
   /** From the start: at each position, the parent move contributing the most reach. */
   path: { uci: string; san: string }[];
-  /** The deepest ECO name on `path`, the card's own position included; '' when none is named. */
+  /**
+   * The deepest ECO name on `path`, the card's own position included; '' when none is named (an
+   * empty ECO name counts as none).
+   */
   name: string;
   /**
    * Scope owner: the smallest pick id whose scope reaches the card. The pick whose line set the
@@ -448,12 +451,14 @@ function buildSide(
     paths.set(key, path);
     return path;
   };
+  // The deepest name on the path: the ECO name ending here, else the name at the path's parent.
+  const ecoName = ecoNameAt(eco);
   const names = new Map<PositionKey, string>();
   const nameAt = (key: PositionKey): string => {
     const known = names.get(key);
     if (known !== undefined) return known;
     const parent = bestParent(key);
-    const name = eco.nodes.get(key)?.opening?.name ?? (parent ? nameAt(parent.from) : '');
+    const name = ecoName(key) ?? (parent ? nameAt(parent.from) : '');
     names.set(key, name);
     return name;
   };

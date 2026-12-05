@@ -9,7 +9,10 @@ export interface Lesson {
   /** `${side}:${first card's key}`. */
   id: string;
   side: Side;
-  /** The deepest ECO name met in the lesson, else the first card's `name` ('' at the start position). */
+  /**
+   * The deepest ECO name among the lesson's card positions and the positions after their moves,
+   * else the first card's `name` ('' at the start position: the UI shows "Starting position").
+   */
   name: string;
   /** Your cards in line order. */
   cards: PositionKey[];
@@ -17,8 +20,10 @@ export interface Lesson {
   reach: number;
 }
 
-/** A lesson holds at most this many of your moves (§5.3). */
-export const LESSON_CAP = 6;
+/** Lesson length when the user has not set one: 6 of your moves (§5.3). */
+export const DEFAULT_LESSON_LENGTH = 6;
+/** The longest lesson length the user can set. */
+export const MAX_LESSON_LENGTH = 12;
 
 interface Node {
   card: Card;
@@ -36,36 +41,53 @@ function compare(a: string, b: string): number {
  * Splits the repertoire into lessons (DIRECTIVES.md §5.3 "Where a lesson ends").
  *
  * A lesson starts at a card with no card ancestor on its path, or at a card whose nearest card
- * ancestor is in another lesson, and follows from each card the following card (its child on the
- * path tree) with the most reach. It ends after card c when:
- * 1. the position after c's move, or the position after the reply that follows on the line (the
- *    next card), has a name: the end of an ECO line;
- * 2. no reply to c's move is above the coverage goal: c has no child card;
- * 3. it holds 6 cards.
- * Every child card that the line does not follow starts a lesson of its own.
+ * ancestor is in another lesson, and follows from each card its child card (on the path tree) with
+ * the most reach; on a tie, the one reached by the smaller reply (uci). It ends after
+ * `lessonLength` cards, or at a card with no child card: no reply to its move is above the coverage
+ * goal, or its move stops the line (`Card.stop`: depth or advantage, §4.2). Names do not end
+ * lessons. Every child card that the line does not follow starts a lesson of its own.
  *
- * `nameAt` gives the name of the ECO line ending at a position, if any. Lessons are ordered by
- * reach (descending), then id.
+ * `nameAt` gives the name of the ECO line ending at a position, if any ('' counts as none). A
+ * lesson is named by the deepest name among its cards' positions and the positions after their
+ * moves, else by its first card's `name`.
+ *
+ * Order: reach descending, then id; then each lesson that would come before the lesson holding its
+ * first card's parent card is moved to just after that lesson (lessons moved behind the same lesson
+ * keep their order, and a lesson moved behind a moved lesson comes right after it).
+ *
+ * Throws a RangeError unless `lessonLength` is a whole number from 1 to 12.
  */
-export function splitLessons(rep: Repertoire, nameAt: (key: PositionKey) => string | undefined): Lesson[] {
+export function splitLessons(
+  rep: Repertoire,
+  nameAt: (key: PositionKey) => string | undefined,
+  lessonLength: number,
+): Lesson[] {
+  if (!Number.isInteger(lessonLength) || lessonLength < 1 || lessonLength > MAX_LESSON_LENGTH) {
+    throw new RangeError(`lessonLength must be a whole number from 1 to ${MAX_LESSON_LENGTH}, got ${lessonLength}`);
+  }
   const lessons: Lesson[] = [];
+  /** Lesson id → id of the lesson holding its first card's parent card. */
+  const parentLesson = new Map<string, string>();
   for (const side of ['white', 'black'] as const) {
-    const roots = cardTree(rep, side);
-    const starts = [...roots];
+    const starts: { node: Node; parent?: string }[] = cardTree(rep, side).map((node) => ({ node }));
     for (let head = 0; head < starts.length; head++) {
-      const first = starts[head]!;
+      const { node: first, parent } = starts[head]!;
+      const id = `${side}:${first.card.key}`;
+      if (parent !== undefined) parentLesson.set(id, parent);
       const line = [first];
-      for (let node = first; line.length < LESSON_CAP && !nameAt(node.after); ) {
+      for (let node = first; line.length < lessonLength; ) {
         const next = mostReached(node.children);
-        if (!next || nameAt(next.card.key)) break;
+        if (!next) break;
         line.push(next);
         node = next;
       }
-      for (const node of line) for (const child of node.children) if (!line.includes(child)) starts.push(child);
+      for (const node of line) {
+        for (const child of node.children) if (!line.includes(child)) starts.push({ node: child, parent: id });
+      }
 
       const met = line.flatMap((n) => [nameAt(n.card.key), nameAt(n.after)]).filter((n): n is string => !!n);
       lessons.push({
-        id: `${side}:${first.card.key}`,
+        id,
         side,
         name: met.at(-1) ?? first.card.name,
         cards: line.map((n) => n.card.key),
@@ -73,20 +95,36 @@ export function splitLessons(rep: Repertoire, nameAt: (key: PositionKey) => stri
       });
     }
   }
-  return lessons.sort((a, b) => b.reach - a.reach || compare(a.id, b.id));
+  lessons.sort((a, b) => b.reach - a.reach || compare(a.id, b.id));
+
+  const ordered: Lesson[] = [];
+  const placed = new Set<string>();
+  const waiting = new Map<string, Lesson[]>();
+  const place = (lesson: Lesson): void => {
+    ordered.push(lesson);
+    placed.add(lesson.id);
+    const held = waiting.get(lesson.id);
+    waiting.delete(lesson.id);
+    for (const next of held ?? []) place(next);
+  };
+  for (const lesson of lessons) {
+    const parent = parentLesson.get(lesson.id);
+    if (parent === undefined || placed.has(parent)) place(lesson);
+    else (waiting.get(parent) ?? waiting.set(parent, []).get(parent)!).push(lesson);
+  }
+  return ordered;
 }
 
-/** The child with the most reach; ties: the smaller reply (uci), then the smaller key. */
+/**
+ * The child with the most reach; ties: the smaller reply (uci). Children of one card all follow
+ * its move, so they differ by the reply and the reply decides every tie.
+ */
 function mostReached(children: readonly Node[]): Node | undefined {
   let best: Node | undefined;
   for (const node of children) {
     const c = node.card;
     const b = best?.card;
-    if (
-      !b ||
-      c.reach > b.reach ||
-      (c.reach === b.reach && (compare(c.path.at(-1)!.uci, b.path.at(-1)!.uci) || compare(c.key, b.key)) < 0)
-    ) {
+    if (!b || c.reach > b.reach || (c.reach === b.reach && compare(c.path.at(-1)!.uci, b.path.at(-1)!.uci) < 0)) {
       best = node;
     }
   }
