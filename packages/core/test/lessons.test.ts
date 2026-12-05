@@ -25,6 +25,9 @@ function key(sans: string[]): PositionKey {
   return result.value;
 }
 
+/** minGames 50, with the depth and advantage stops off (Task 5B reworks lessons for them). */
+const noStops = { minGames: 50, depth: 15, advantageStop: 101 };
+
 function pick(id: number, side: Pick['side'], sans: string[]): Pick {
   return { id, side, eco: 'X00', name: `Line ${id}`, sans };
 }
@@ -62,7 +65,7 @@ const k = (n: number) => key(nine.slice(0, n));
 
 describe('splitLessons', () => {
   it('stops a lesson at a named position', () => {
-    const rep = buildRepertoire(fixtureData(singleLine(nine)), noNames, [kingsPawn], none, { coverage: 100, minGames: 50 });
+    const rep = buildRepertoire(fixtureData(singleLine(nine)), noNames, [kingsPawn], none, { coverage: 100, ...noStops });
     expect(rep.cards.size).toBe(9);
 
     // Named after your move (3.Bc4): the lesson ends with that move. Equal reach: ordered by id
@@ -86,7 +89,7 @@ describe('splitLessons', () => {
   it('stops a lesson at six of your moves', () => {
     // An ECO line ends after 1.e4: every card after it carries that name, the start card has ''.
     const eco = graph([ecoLine('Line A', ['e4'])]);
-    const rep = buildRepertoire(fixtureData(singleLine(nine)), eco, [kingsPawn], none, { coverage: 100, minGames: 50 });
+    const rep = buildRepertoire(fixtureData(singleLine(nine)), eco, [kingsPawn], none, { coverage: 100, ...noStops });
     const lessons = splitLessons(rep, names());
     // Equal reach: ordered by id ('r1bq1rk1/…' sorts before 'rnbqkbnr/…').
     expect(lessons).toEqual([
@@ -110,11 +113,11 @@ describe('splitLessons', () => {
     ]);
 
     // Goal 1 in 2: every reply to 2.Nf3 (0.4, 0.3, 0.3) is below it, so the lesson ends after 2.Nf3.
-    const narrow = buildRepertoire(data, noNames, [kingsPawn], none, { coverage: 2, minGames: 50 });
+    const narrow = buildRepertoire(data, noNames, [kingsPawn], none, { coverage: 2, ...noStops });
     expect(splitLessons(narrow, names()).map((l) => l.cards)).toEqual([[start, key(['e4', 'e5'])]]);
 
     // Goal 1 in 4: all three replies are kept; the lesson follows the most reached one (2…Nc6).
-    const wide = buildRepertoire(data, noNames, [kingsPawn], none, { coverage: 4, minGames: 50 });
+    const wide = buildRepertoire(data, noNames, [kingsPawn], none, { coverage: 4, ...noStops });
     expect(splitLessons(wide, names())).toEqual([
       { id: `white:${start}`, side: 'white', name: '', reach: 1,
         cards: [start, key(['e4', 'e5']), key([...line, 'Nc6']), key([...line, 'Nc6', 'Bc4', 'Bc5'])] },
@@ -135,7 +138,7 @@ describe('splitLessons', () => {
       { line: ['e4', 'c5', 'Nf3', 'd6'], san: 'd4', games: 500 },
       { line: ['e4', 'c5', 'Nf3', 'Nc6'], san: 'd4', games: 300 },
     ]);
-    const rep = buildRepertoire(data, noNames, [kingsPawn], none, { coverage: 100, minGames: 50 });
+    const rep = buildRepertoire(data, noNames, [kingsPawn], none, { coverage: 100, ...noStops });
     const lessons = splitLessons(rep, names());
     // The 2…Nc6 branch (0.3) is deeper than the 1…e5 branch (0.2) but more often reached.
     expect(lessons.map((l) => [l.cards, l.reach])).toEqual([
@@ -159,7 +162,7 @@ describe('splitLessons', () => {
       { line: ['e4', 'c5', 'Nf3', 'd6'], san: 'd4', games: 600 },
     ]);
     const picks = [pick(1, 'black', ['e4', 'c5']), pick(2, 'black', ['d4', 'Nf6']), pick(3, 'white', ['e4'])];
-    const rep = buildRepertoire(data, noNames, picks, none, { coverage: 100, minGames: 50 });
+    const rep = buildRepertoire(data, noNames, picks, none, { coverage: 100, ...noStops });
     expect(splitLessons(rep, names())).toEqual([
       { id: `white:${start}`, side: 'white', name: '', reach: 1, cards: [start, key(['e4', 'c5']), key(['e4', 'c5', 'Nf3', 'd6'])] },
       { id: `black:${key(['e4'])}`, side: 'black', name: '', reach: 0.6, cards: [key(['e4']), key(['e4', 'c5', 'Nf3'])] },
@@ -168,7 +171,7 @@ describe('splitLessons', () => {
   });
 
   it('has no lessons without cards', () => {
-    const rep = buildRepertoire(fixtureData(singleLine(nine)), noNames, [], none, { coverage: 100, minGames: 50 });
+    const rep = buildRepertoire(fixtureData(singleLine(nine)), noNames, [], none, { coverage: 100, ...noStops });
     expect(splitLessons(rep, names())).toEqual([]);
   });
 });
@@ -237,7 +240,7 @@ describe('splitLessons on the committed bundle', () => {
   it('puts every card in one lesson of at most six cards along a line', () => {
     fc.assert(
       fc.property(fc.constantFrom(...realPicks), fc.integer({ min: 20, max: 500 }), (p, coverage) => {
-        const rep = buildRepertoire(data, eco, [p], none, { coverage, minGames: 50 });
+        const rep = buildRepertoire(data, eco, [p], none, { coverage, ...noStops });
         checkLessons(rep, splitLessons(rep, ecoName));
       }),
       { numRuns: 20 },
@@ -248,7 +251,7 @@ describe('splitLessons on the committed bundle', () => {
     const rows: string[] = [];
     for (const p of realPicks) {
       for (const coverage of [20, 100, 500]) {
-        const rep = buildRepertoire(data, eco, [p], none, { coverage, minGames: 50 });
+        const rep = buildRepertoire(data, eco, [p], none, { coverage, ...noStops });
         const lessons = splitLessons(rep, ecoName);
         const sizes = new Map<number, number>();
         for (const l of lessons) sizes.set(l.cards.length, (sizes.get(l.cards.length) ?? 0) + 1);
@@ -258,7 +261,7 @@ describe('splitLessons on the committed bundle', () => {
     }
     console.info(rows.join('\n'));
     const at100 = (p: Pick) => {
-      const rep = buildRepertoire(data, eco, [p], none, { coverage: 100, minGames: 50 });
+      const rep = buildRepertoire(data, eco, [p], none, { coverage: 100, ...noStops });
       return { cards: rep.cards.size, lessons: splitLessons(rep, ecoName).length };
     };
     // Measured when the end rule was built (2026-12-05).

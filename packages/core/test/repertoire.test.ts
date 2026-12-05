@@ -4,14 +4,16 @@ import {
   buildRepertoire,
   keyAfterMoves,
   type AcceptedEntry,
+  type Card,
   type EcoGraph,
   type Pick,
   type PositionKey,
+  type Repertoire,
   type RepertoireSettings,
 } from '../src/index';
 import { loadBundleData } from './bundle-data';
 import { loadVendoredEco } from './eco-data';
-import { fixtureData } from './opening-fixture';
+import { fixtureData, type FixtureEntry } from './opening-fixture';
 
 function key(sans: string[]): PositionKey {
   const result = keyAfterMoves(sans);
@@ -25,7 +27,14 @@ function pick(id: number, side: Pick['side'], eco: string, name: string, sans: s
 
 const start = key([]);
 const none = new Map<PositionKey, AcceptedEntry>();
-const settings = (coverage: number, minGames = 50): RepertoireSettings => ({ coverage, minGames });
+/** The stop rules are off unless a test turns them on: depth 15 is the most, a stop above 100% never applies. */
+const settings = (coverage: number, minGames = 50, stops: Partial<RepertoireSettings> = {}): RepertoireSettings => ({
+  coverage,
+  minGames,
+  depth: 15,
+  advantageStop: 101,
+  ...stops,
+});
 
 const kingsPawn = pick(1, 'white', 'B00', "King's Pawn Game", ['e4']);
 const italian = pick(1, 'white', 'C50', 'Italian Game', ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4']);
@@ -400,5 +409,222 @@ describe('buildRepertoire', () => {
       // No ECO line ends at the start position, so only the start card has no name.
       if (card.key !== start) expect(card.name).not.toBe('');
     }
+  });
+});
+
+// Two White lines of three moves each, without evaluations: 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 (0.6)
+// and 1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 (0.4).
+const twoLines: FixtureEntry[] = [
+  { line: [], san: 'e4', games: 1000 },
+  { line: ['e4'], san: 'e5', games: 600 },
+  { line: ['e4'], san: 'c5', games: 400 },
+  { line: ['e4', 'e5'], san: 'Nf3', games: 600 },
+  { line: ['e4', 'c5'], san: 'Nf3', games: 400 },
+  { line: ['e4', 'e5', 'Nf3'], san: 'Nc6', games: 600 },
+  { line: ['e4', 'c5', 'Nf3'], san: 'd6', games: 400 },
+  { line: ['e4', 'e5', 'Nf3', 'Nc6'], san: 'Bc4', games: 600 },
+  { line: ['e4', 'c5', 'Nf3', 'd6'], san: 'd4', games: 400 },
+  { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'], san: 'Bc5', games: 600 },
+  { line: ['e4', 'c5', 'Nf3', 'd6', 'd4'], san: 'cxd4', games: 400 },
+  { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'], san: 'c3', games: 600 },
+  { line: ['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4'], san: 'Nxd4', games: 400 },
+];
+
+/** `twoLines` with an evaluation (White's view) on the position after the move `san` played after `line`. */
+function withEvaluation(line: string[], san: string, cp: number): FixtureEntry[] {
+  return twoLines.map((e) => (e.line.join(' ') === line.join(' ') && e.san === san ? { ...e, cp } : e));
+}
+
+// A Black line after 1.e4 only: 1.e4 (0.7) c5 2.Nf3 (0.4) d6 or 2.Nc3 (0.3) Nc6; 1.d4 (0.3) d5.
+const blackLines = fixtureData([
+  { line: [], san: 'e4', games: 700 },
+  { line: [], san: 'd4', games: 300 },
+  { line: ['e4'], san: 'c5', games: 700 },
+  { line: ['d4'], san: 'd5', games: 300 },
+  { line: ['e4', 'c5'], san: 'Nf3', games: 400 },
+  { line: ['e4', 'c5'], san: 'Nc3', games: 300 },
+  { line: ['e4', 'c5', 'Nf3'], san: 'd6', games: 400 },
+  { line: ['e4', 'c5', 'Nc3'], san: 'Nc6', games: 300 },
+]);
+const sicilian = pick(1, 'black', 'B20', 'Sicilian Defense', ['e4', 'c5']);
+
+/** Each card's ply and stop, in tree order. */
+function stopsOf(rep: Repertoire): [ply: number, stop: Card['stop']][] {
+  return [...rep.cards.values()].map((c) => [c.ply, c.stop]);
+}
+
+describe('where a line stops (§4.2)', () => {
+  it('depth 1 gives only your first move', () => {
+    const white = buildRepertoire(fixtureData(twoLines), eco, [kingsPawn], none, settings(100, 50, { depth: 1 }));
+    expect([...white.cards.keys()]).toEqual([start]);
+    expect(white.cards.get(start)!.stop).toBe('depth');
+    // The position after your move stays in the tree; no reply is followed from it.
+    expect([...white.sides.white.reach.keys()]).toEqual([start, key(['e4'])]);
+
+    const black = buildRepertoire(blackLines, eco, [sicilian], none, settings(100, 50, { depth: 1 }));
+    expect([...black.cards.keys()]).toEqual([key(['e4'])]);
+    expect(black.cards.get(key(['e4']))!.stop).toBe('depth');
+    expect([...black.sides.black.reach.keys()]).toEqual([start, key(['e4']), key(['e4', 'c5'])]);
+  });
+
+  it('depth 2 gives two of your moves', () => {
+    const white = buildRepertoire(fixtureData(twoLines), eco, [kingsPawn], none, settings(100, 50, { depth: 2 }));
+    expect([...white.cards.keys()]).toEqual([start, key(['e4', 'e5']), key(['e4', 'c5'])]);
+    expect(stopsOf(white)).toEqual([
+      [0, undefined],
+      [2, 'depth'],
+      [2, 'depth'],
+    ]);
+    expect(white.sides.white.reach.has(key(['e4', 'e5', 'Nf3']))).toBe(true);
+    expect(white.sides.white.reach.has(key(['e4', 'e5', 'Nf3', 'Nc6']))).toBe(false);
+
+    const black = buildRepertoire(blackLines, eco, [sicilian], none, settings(100, 50, { depth: 2 }));
+    expect([...black.cards.keys()]).toEqual([key(['e4']), key(['e4', 'c5', 'Nf3']), key(['e4', 'c5', 'Nc3'])]);
+    expect(stopsOf(black)).toEqual([
+      [1, undefined],
+      [3, 'depth'],
+      [3, 'depth'],
+    ]);
+  });
+
+  it('gives your move numbers up to the depth and no further', () => {
+    for (const depth of [3, 4, 15]) {
+      const rep = buildRepertoire(fixtureData(twoLines), eco, [kingsPawn], none, settings(100, 50, { depth }));
+      const plies = [...rep.cards.values()].map((c) => c.ply);
+      expect(Math.max(...plies)).toBe(Math.min(2 * (depth - 1), 6));
+      for (const card of rep.cards.values()) {
+        expect(card.stop).toBe(card.ply === 2 * (depth - 1) ? 'depth' : undefined);
+      }
+    }
+  });
+
+  it('a line stops after a move that reaches the advantage', () => {
+    // After 1.e4 e5 2.Nf3: +200 cp, 67.6% for White.
+    const data = fixtureData(withEvaluation(['e4', 'e5'], 'Nf3', 200));
+    const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { advantageStop: 60 }));
+    expect(rep.cards.get(key(['e4', 'e5']))!.stop).toBe('advantage');
+    expect(rep.sides.white.reach.get(key(['e4', 'e5', 'Nf3']))).toBeCloseTo(0.6, 12);
+    expect(rep.sides.white.reach.has(key(['e4', 'e5', 'Nf3', 'Nc6']))).toBe(false);
+    expect([...rep.cards.keys()]).toEqual([
+      start,
+      key(['e4', 'e5']),
+      key(['e4', 'c5']),
+      key(['e4', 'c5', 'Nf3', 'd6']),
+      key(['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4']),
+    ]);
+    for (const card of rep.cards.values()) if (card.key !== key(['e4', 'e5'])) expect(card.stop).toBeUndefined();
+
+    // 67.6% is below a stop at 70%: the line goes on.
+    const higher = buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { advantageStop: 70 }));
+    expect(higher.cards.size).toBe(7);
+    for (const card of higher.cards.values()) expect(card.stop).toBeUndefined();
+  });
+
+  it('the advantage is measured for your side', () => {
+    // +200 cp after 1.e4 e5 is 67.6% for White and 32.4% for Black: Black's line goes on.
+    const plus = fixtureData(withEvaluation(['e4'], 'e5', 200));
+    const e5 = pick(1, 'black', 'C20', "King's Pawn Game", ['e4', 'e5']);
+    const goesOn = buildRepertoire(plus, eco, [e5], none, settings(100, 50, { advantageStop: 60 }));
+    expect([...goesOn.cards.keys()]).toEqual([key(['e4']), key(['e4', 'e5', 'Nf3']), key(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'])]);
+    for (const card of goesOn.cards.values()) expect(card.stop).toBeUndefined();
+
+    // −200 cp is 67.6% for Black: the line stops after 1…e5.
+    const minus = fixtureData(withEvaluation(['e4'], 'e5', -200));
+    const stops = buildRepertoire(minus, eco, [e5], none, settings(100, 50, { advantageStop: 60 }));
+    expect([...stops.cards.keys()]).toEqual([key(['e4'])]);
+    expect(stops.cards.get(key(['e4']))!.stop).toBe('advantage');
+    expect(stops.sides.black.reach.get(key(['e4', 'e5']))).toBe(1);
+  });
+
+  it('a position with no evaluation never stops a line', () => {
+    // Only the position after 1.e4 c5 2.Nf3 is evaluated: 0 cp, 50% for White. A stop at 50%
+    // applies there and nowhere else.
+    const data = fixtureData(withEvaluation(['e4', 'c5'], 'Nf3', 0));
+    const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { advantageStop: 50 }));
+    expect([...rep.cards.keys()]).toEqual([
+      start,
+      key(['e4', 'e5']),
+      key(['e4', 'c5']),
+      key(['e4', 'e5', 'Nf3', 'Nc6']),
+      key(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5']),
+    ]);
+    expect(rep.cards.get(key(['e4', 'c5']))!.stop).toBe('advantage');
+    expect([...rep.cards.values()].filter((c) => c.stop)).toHaveLength(1);
+
+    const unevaluated = buildRepertoire(fixtureData(twoLines), eco, [kingsPawn], none, settings(100, 50, { advantageStop: 55 }));
+    expect(unevaluated).toEqual(buildRepertoire(fixtureData(twoLines), eco, [kingsPawn], none, settings(100)));
+  });
+
+  it('the advantage wins when both stops apply', () => {
+    const data = fixtureData(withEvaluation(['e4', 'e5'], 'Nf3', 200));
+    const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { depth: 2, advantageStop: 60 }));
+    expect(rep.cards.get(key(['e4', 'e5']))!.stop).toBe('advantage');
+    expect(rep.cards.get(key(['e4', 'c5']))!.stop).toBe('depth');
+  });
+
+  it('a checkmate without a bundle evaluation stops the line', () => {
+    const line = ['e4', 'e5', 'Qh5', 'Nc6', 'Bc4', 'Nf6'];
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 1000 },
+      ...line.slice(1).map((san, i) => ({ line: line.slice(0, i + 1), san, games: 1000 })),
+      { line, san: 'Qxf7#', games: 1000 },
+    ]);
+    const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(100, 50, { advantageStop: 90 }));
+    expect(rep.cards.get(key(line))).toMatchObject({ accepted: ['h5f7'], stop: 'advantage' });
+    expect(rep.sides.white.reach.get(key([...line, 'Qxf7#']))).toBe(1);
+    const off = buildRepertoire(data, eco, [kingsPawn], none, settings(100));
+    expect(off.cards.get(key(line))!.stop).toBeUndefined();
+  });
+
+  it('a move into a position already in the tree takes the stop of that position', () => {
+    // 1.Nf3 e5 2.e4 (ply 3) and 1.Nf3 e6 2.e3 e5 3.e4 (ply 5) reach one position.
+    const data = fixtureData([
+      { line: [], san: 'Nf3', games: 1000 },
+      { line: ['Nf3'], san: 'e5', games: 500 },
+      { line: ['Nf3'], san: 'e6', games: 500 },
+      { line: ['Nf3', 'e5'], san: 'e4', games: 500 },
+      { line: ['Nf3', 'e6'], san: 'e3', games: 500 },
+      { line: ['Nf3', 'e6', 'e3'], san: 'e5', games: 500 },
+      { line: ['Nf3', 'e6', 'e3', 'e5'], san: 'e4', games: 500 },
+      { line: ['Nf3', 'e5', 'e4'], san: 'Nc6', games: 1000 },
+      { line: ['Nf3', 'e5', 'e4', 'Nc6'], san: 'Bb5', games: 1000 },
+    ]);
+    const merged = key(['Nf3', 'e5', 'e4']);
+    expect(key(['Nf3', 'e6', 'e3', 'e5', 'e4'])).toBe(merged);
+    const zukertort = pick(1, 'white', 'A04', 'Zukertort Opening', ['Nf3']);
+    const rep = buildRepertoire(data, eco, [zukertort], none, settings(100, 50, { depth: 3 }));
+    // Your third move 3.e4 goes into the position your second move reached: its replies are followed.
+    expect(rep.cards.get(key(['Nf3', 'e6', 'e3', 'e5']))).toMatchObject({ ply: 4, accepted: ['e3e4'] });
+    expect(rep.cards.get(key(['Nf3', 'e6', 'e3', 'e5']))!.stop).toBeUndefined();
+    expect(rep.cards.get(key(['Nf3', 'e5', 'e4', 'Nc6']))).toMatchObject({ ply: 4, stop: 'depth' });
+  });
+
+  it('builds the three picks from the committed bundle at the defaults', () => {
+    const data = loadBundleData();
+    const sicilianPick = pick(1, 'black', 'B20', 'Sicilian Defense', ['e4', 'c5']);
+    const queensPawn = pick(1, 'white', 'A40', "Queen's Pawn Game", ['d4']);
+    const measured: Record<string, { cards: number; depth: number; advantage: number; off: number }> = {};
+    for (const [name, p] of [
+      ['white 1.e4', kingsPawn],
+      ['white 1.d4', queensPawn],
+      ['black 1.e4 c5', sicilianPick],
+    ] as const) {
+      const rep = buildRepertoire(data, eco, [p], none, settings(100, 50, { depth: 12, advantageStop: 60 }));
+      const off = buildRepertoire(data, eco, [p], none, settings(100));
+      const cards = [...rep.cards.values()];
+      measured[name] = {
+        cards: cards.length,
+        depth: cards.filter((c) => c.stop === 'depth').length,
+        advantage: cards.filter((c) => c.stop === 'advantage').length,
+        off: off.cards.size,
+      };
+      for (const card of cards) expect(Math.floor(card.ply / 2) + 1).toBeLessThanOrEqual(12);
+    }
+    // At 1 in 100 no line reaches your 12th move; the advantage stop removes 18, 6 and 1 cards.
+    expect(measured).toEqual({
+      'white 1.e4': { cards: 46, depth: 0, advantage: 8, off: 64 },
+      'white 1.d4': { cards: 55, depth: 0, advantage: 6, off: 61 },
+      'black 1.e4 c5': { cards: 47, depth: 0, advantage: 4, off: 48 },
+    });
   });
 });

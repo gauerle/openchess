@@ -3,7 +3,7 @@ import { parseFen } from 'chessops/fen';
 import { makeSan } from 'chessops/san';
 import { parseUci } from 'chessops/util';
 import type { EcoGraph } from './eco/graph';
-import { sideToMove, terminalEvaluation, type OpeningData, type Side } from './opening-data';
+import { sideToMove, terminalEvaluation, winPercent, type OpeningData, type Side } from './opening-data';
 import { positionKey, type PositionKey } from './position-key';
 import { practicalMove, type MoveReason } from './practical';
 import { parseSanLenient } from './replay';
@@ -30,7 +30,17 @@ export interface RepertoireSettings {
   coverage: number;
   /** Opponent replies need at least this many in-band games from the position (§4.4). */
   minGames: number;
+  /** Repertoire depth: after your `depth`-th move no replies are followed (§4.2; 1–15). */
+  depth: number;
+  /**
+   * Advantage stop: after your move into a position whose evaluation gives you at least this win
+   * percentage, no replies are followed from it (§4.2). Above 100 it never applies.
+   */
+  advantageStop: number;
 }
+
+/** Why no replies are followed after a card's move. */
+export type LineStop = 'depth' | 'advantage';
 
 /** A position where you are to move, with the move you play there. */
 export interface Card {
@@ -51,6 +61,12 @@ export interface Card {
    * move, if any, is `reason.pickId`.
    */
   pickId: number;
+  /**
+   * Set when no replies are followed after this card's move: `'advantage'` when the position after
+   * the move reaches `advantageStop` for you, else `'depth'` when this is your `depth`-th move
+   * (or, after a transposition, when the move that first reached that position was).
+   */
+  stop?: LineStop;
 }
 
 export interface ParentEdge {
@@ -196,6 +212,29 @@ function statedReason(
   return played ? { reason, to: played.to } : { reason };
 }
 
+/** Your move number at a card on ply `ply` (the start is ply 0): ⌊ply / 2⌋ + 1. */
+function moveNumber(ply: number): number {
+  return Math.floor(ply / 2) + 1;
+}
+
+/**
+ * Why no replies are followed after your move at ply `ply` into `to` (§4.2): the advantage stop
+ * when `to` has an evaluation (the bundle's, else a finished game's) giving `side` at least
+ * `advantageStop` percent; else the depth stop at your `depth`-th move; else none.
+ */
+function lineStop(
+  data: OpeningData,
+  side: Side,
+  settings: RepertoireSettings,
+  ply: number,
+  to: PositionKey | undefined,
+): LineStop | undefined {
+  const evaluation = to && (data.positions.get(to)?.evaluation ?? terminalEvaluation(to));
+  if (evaluation && winPercent(evaluation, side) >= settings.advantageStop) return 'advantage';
+  if (moveNumber(ply) >= settings.depth) return 'depth';
+  return undefined;
+}
+
 function compareUci(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -213,6 +252,10 @@ function compareUci(a: string, b: string): number {
  * opponent move `games / Σ games` of the position's moves, and only from positions with
  * Σ ≥ `minGames`. Positions below `1 / coverage` are dropped; a move into a position already
  * in the tree at an earlier ply is ignored (no cycles).
+ *
+ * Where a line stops (§4.2): no replies are followed after your `depth`-th move, nor from a
+ * position after your move whose evaluation gives you at least `advantageStop` percent. That
+ * position stays in the tree, and the card whose move reaches it carries the `stop`.
  */
 export function buildRepertoire(
   data: OpeningData,
@@ -334,6 +377,8 @@ function buildSide(
         arrive(key, { uci: choice.reason.uci, san: choice.reason.san, to: choice.to }, r, open.get(key), []);
         continue;
       }
+      // Past the start, an opponent position in layer `ply` is reached by your moves at `ply - 1`.
+      if (ply > 0 && lineStop(data, side, settings, ply - 1, key)) continue;
       const position = data.positions.get(key);
       if (!position) continue;
       const total = position.moves.reduce((sum, m) => sum + m.games, 0);
@@ -405,16 +450,22 @@ function buildSide(
     const choice = choose(key);
     if (!choice) continue;
     const scope = open.get(key);
+    const ply = plyOf.get(key)!;
+    // A move into a position that entered the tree at an earlier ply: the stop there is the one
+    // judged at that ply, where its replies were (or were not) followed.
+    const targetPly = choice.to !== undefined ? plyOf.get(choice.to) : undefined;
+    const stop = lineStop(data, side, settings, targetPly !== undefined ? targetPly - 1 : ply, choice.to);
     cards.set(key, {
       key,
       side,
       accepted: choice.accepted,
       reason: choice.reason,
       reach: r,
-      ply: plyOf.get(key)!,
+      ply,
       path: pathTo(key),
       name: nameAt(key),
       pickId: scope && scope.size > 0 ? Math.min(...scope) : lines[0]!.pick.id,
+      ...(stop ? { stop } : {}),
     });
     // With a line move here and no accepted entry, the move came from the earliest such pick.
     for (const { pickId, move } of lineMoves.get(key) ?? []) {

@@ -24,6 +24,7 @@ export {
   type AcceptedEntry,
   type Card,
   type Conflict,
+  type LineStop,
   type ParentEdge,
   type Pick,
   type Repertoire,
