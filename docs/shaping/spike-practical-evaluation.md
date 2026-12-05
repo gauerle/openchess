@@ -1,6 +1,6 @@
 # Spike: practical evaluation (when a line stops)
 
-Status: open, runs before Phase 2 Task 5C · 2026-12-05 · Founder request: "a combination of parameters that gets better as the user inputs its data and we expand our database … a statistic that better predicts the appropriate evaluation so the player knows when to stop and how it can proceed to train another sequence or variation."
+Status: answered for PE-Q1–Q6 (run 47579777919, 2026-12-05); PE-Q7 waits for game import · Founder request: "a combination of parameters that gets better as the user inputs its data and we expand our database … a statistic that better predicts the appropriate evaluation so the player knows when to stop and how it can proceed to train another sequence or variation."
 
 ## Context
 
@@ -45,3 +45,22 @@ Rules that stay in every stage: one stop decision per position (move order does 
 ## Acceptance
 
 The spike is complete when we can describe the fitted curve for 800–999 rapid and how far it is from the Lichess curve, how signals 1 and 2 are combined and why, the target and floor values backed by held-out games, and the pipeline and bundle changes needed for V2.
+
+## Findings (run 47579777919 on the 1,271,577-game sample, 80/20 split; tables in `spike-practical-evaluation-report.md`)
+
+| # | Answer (numbers from game data) | Table |
+|---|---|---|
+| PE-Q1 | 208,366 games (16.4%) carry evaluations, on nearly every ply. Analysed games match all games by rating (16–17% in every 50-point band) but have fewer draws (2.3% vs 4.7%) and are longer (median 54 plies vs 49). | Q1.1–Q1.6 |
+| PE-Q2 | At 800–999 rapid an evaluation is worth much less than Lichess's curve says: fitted k = 0.00218 per cp, **0.59 × Lichess's k**. +1.0 scores about 53% (Lichess: 59%), +2.0 about 58% (68%), +3.0 about 63% (75%), +5.0 about 73% (86%). The Lichess curve is overconfident: where it predicts 84%, players score 67%. Ply or material add almost nothing (k is 0.0021–0.0026 across ply buckets). | Q2.1–Q2.4 |
+| PE-Q3 | A beta-binomial blend works best: observed score at the band, with a prior from the engine-over-replies estimate worth **m ≈ 60 games**. A fixed ramp (full weight on the observed score from about 130 games) is almost as good. With few games the engine estimate leads; with many, the games do. | Q3.1–Q3.2 |
+| PE-Q4 | In opening positions every predictor is weak: the best improves log-loss over a constant by only about 1% (0.6926 → 0.6851), because games at this level are decided later. Ranking: blend (v) > ramp (vi) > replies weighted by frequency through the fitted curve (iii) > own evaluation (i, ii) > raw observed score (iv, worst: noisy). | Q4.1–Q4.2 |
+| PE-Q5 | Stopping at a 60% target is honest: stopped positions actually score 65–66% on held-out games (10th percentile 0.54–0.58 for positions with ≥ 20 games), for the version 1 rule and for the blend alike. The refutation floor rarely changes anything at 40–50%; at 55% it removes some stops. | Q5.1 |
+| PE-Q6 | V2 needs one meta row (`practical_eval`, about 180 bytes: the fitted k per ply bucket, the side-to-move intercepts and m). Everything else is in bundle schema v1. | Q6.1 |
+
+Caveats: m and the ramp N are fitted on the test split (one parameter each, slightly optimistic). "Covered reply" used ≥ 5% of a position's reply games as a stand-in for the coverage goal. Evaluations are Lichess's own analysis, not the bundle's deeper cloud evaluations.
+
+## Recommendation for Task 5C (founder to confirm)
+
+- **Expected score at your rating** for the position after your move = beta-binomial blend: prior mean = replies weighted by how often they are played at your rating, each scored through the fitted 800–999 curve; prior strength m = 60 games; observations = your side's wins + half draws in the games that reached the position. One number, shown as "about X% at your level (from game data)".
+- **Stop** when that number is ≥ `advantageStop` (default 60%) and no covered reply scores below 50% for you through the fitted curve. This replaces version 1's checks 1 and 2; check 3 stays.
+- **Parameters pinned** from this run in `packages/core` (with a source note, like the ECO data) until the pipeline writes the `practical_eval` meta row on each build; refitting as bundles grow is then automatic. Your own games (V3) enter later as extra observations on top of the same prior.
