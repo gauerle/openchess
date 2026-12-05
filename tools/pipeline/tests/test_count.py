@@ -1,6 +1,6 @@
 import chess
 
-from opening_pipeline.count import GameRow, count_games
+from opening_pipeline.count import GameRow, count_games, merge_counts
 from opening_pipeline.eco import EcoLine, build_eco_tree
 from opening_pipeline.keys import position_key
 
@@ -59,3 +59,15 @@ def test_missing_elo_is_not_in_band():
     counts = count_games([GameRow(None, 900, "1-0", "1. e4 e5 1-0")], TREE, BAND, plies_past_eco=8)
     assert (START, "e2e4") not in counts.moves
     assert (key_after("e4"), "e7e5") in counts.moves
+
+
+def test_merging_chunks_equals_counting_all_at_once():
+    games = [
+        GameRow(900, 900, "1-0", "1. e4 e5 2. Nf3 1-0"),
+        GameRow(900, 1200, "0-1", "1. e4 c5 0-1"),
+        GameRow(900, 900, "1-0", "1. e4 e5 2. Ke3 1-0"),
+        GameRow(1200, 900, "1/2-1/2", "1. d4 d5 2. c4 1/2-1/2"),
+    ]
+    whole = count_games(games, TREE, BAND, plies_past_eco=8)
+    merged = merge_counts([count_games(games[:2], TREE, BAND, 8), count_games(games[2:], TREE, BAND, 8)])
+    assert merged == whole

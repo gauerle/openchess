@@ -1,7 +1,50 @@
 # Pipeline
 
-Offline Python + DuckDB scripts that build the data bundles from Lichess's published CC0 datasets (`DIRECTIVES.md` §9): move frequencies per rating band and time control, joined to engine evaluations, written as compressed SQLite bundles for the app.
+Offline Python + DuckDB build of the data bundles (`DIRECTIVES.md` §9). It reads Lichess's CC0 datasets on Hugging Face and writes one gzip-compressed SQLite file per month, rating band and time control. Each file holds move counts and results for positions on or near the ECO tree, plus engine evaluations.
 
-Position keys must follow the same rules as `packages/core` (`DIRECTIVES.md` §4.1); the shared golden cases are in `fixtures/position-keys.json`.
+Design: `docs/shaping/phase-1.md`. Plan: `docs/superpowers/plans/2026-12-04-phase-1-small-bundle.md`.
 
-Empty until Phase 1.
+## Setup (local, for tests)
+
+```bash
+cd tools/pipeline
+/opt/homebrew/bin/python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pytest
+```
+
+The tests use small fixture files only; nothing is downloaded.
+
+## Building a bundle
+
+The real build streams about 57 GB of games and 11 GB of evaluations, so it runs on GitHub Actions, not locally. In the repository on GitHub, go to **Actions**, choose **Build bundle**, then **Run workflow**, and pick the branch. The workflow:
+
+1. runs the tests,
+2. builds the bundle with `python -m opening_pipeline.build --config pipeline.toml`,
+3. rebuilds it from the cache and checks the bytes are identical,
+4. runs the golden test `tests/test_built_bundle.py`,
+5. commits `data/bundles/<month>-<band>-<time control>.sqlite.gz` to that branch.
+
+Optional: add a read-only Hugging Face token as the repository secret `HF_TOKEN` to avoid anonymous rate limits.
+
+Parameters live in `pipeline.toml`. Locally you can run the same code on your own small files: `python -m opening_pipeline.build --games 'dir/*.parquet' --evals 'dir/*.parquet' --out /tmp/b.sqlite.gz`.
+
+## Modules
+
+| Module | Step |
+|---|---|
+| `keys.py` | Position keys, the same as `core` (checked against `fixtures/position-keys.json`) |
+| `eco.py` | ECO tree from `packages/core/data/eco` (7,983 positions, as in `core`) |
+| `sample.py` | DuckDB filter by time control and rating band; keeps only Elos, result and moves |
+| `count.py` | Replays games; counts positions and in-band moves up to 8 plies past the ECO tree |
+| `evals.py` | Best evaluation per position (deepest, then most nodes) |
+| `bundle.py` | SQLite schema v1, deterministic gzip, at most 5 MB |
+| `build.py` | Runs the steps in order |
+
+## Sources
+
+- Games: [Lichess/standard-chess-games](https://huggingface.co/datasets/Lichess/standard-chess-games), CC0.
+- Evaluations: [Lichess/chess-position-evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations), CC0.
+- ECO names: [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings), CC0.
+
+Thanks to Lichess and its contributors. The bundle keeps no usernames, game links or dates, only totals per position and move.

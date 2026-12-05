@@ -1,0 +1,72 @@
+# Builds the data bundle on GitHub's servers (DIRECTIVES.md §9; docs/shaping/phase-1.md).
+# Run it by hand: Actions -> "Build bundle" -> Run workflow, on the branch to update.
+# It streams one month of Lichess games (~57 GB) and the evaluations' fen column (~11 GB),
+# then commits only the bundle (<= 5 MB) to that branch.
+name: Build bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      # Optional repository secret: a read-only Hugging Face token avoids anonymous rate limits.
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    defaults:
+      run:
+        working-directory: tools/pipeline
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Test the pipeline
+        run: pytest
+
+      - name: Restore caches (filtered games, evaluation extract)
+        uses: actions/cache@v6
+        with:
+          path: tools/pipeline/cache
+          key: pipeline-${{ hashFiles('tools/pipeline/pipeline.toml', 'tools/pipeline/opening_pipeline/**', 'packages/core/data/eco/*.tsv') }}
+
+      - name: Build
+        run: python -m opening_pipeline.build --config pipeline.toml | tee build-1.log
+
+      - name: Rebuild from cache and compare bytes
+        run: |
+          python -m opening_pipeline.build --config pipeline.toml --out "$RUNNER_TEMP/rebuild.sqlite.gz" | tee build-2.log
+          cmp ../../data/bundles/2025-09-800-rapid.sqlite.gz "$RUNNER_TEMP/rebuild.sqlite.gz"
+
+      - name: Check the bundle
+        run: pytest tests/test_built_bundle.py -v -s
+
+      - name: Commit the bundle
+        run: |
+          summary="$(grep '^SUMMARY ' build-1.log | sed 's/^SUMMARY //')"
+          echo "### Bundle built" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ../../data/bundles/
+          if git diff --cached --quiet; then echo "Bundle unchanged"; exit 0; fi
+          git commit -m "data: bundle 2025-09, 800-999, rapid" -m "$summary"
+          git push
+
+      - name: Keep the build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs
+          path: tools/pipeline/build-*.log

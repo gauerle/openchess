@@ -3,9 +3,8 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-import duckdb
-
 from opening_pipeline.config import BuildConfig
+from opening_pipeline.db import connect
 from opening_pipeline.timecontrol import seconds_range
 
 KEPT_COLUMNS = "WhiteElo, BlackElo, Result, movetext"  # no usernames, links or dates
@@ -17,7 +16,7 @@ def month_glob(month: str) -> str:
 
 
 def list_files(pattern: str) -> list[str]:
-    return sorted(row[0] for row in duckdb.execute("SELECT file FROM glob(?)", [pattern]).fetchall())
+    return sorted(row[0] for row in connect().execute("SELECT file FROM glob(?)", [pattern]).fetchall())
 
 
 def sample_games(files: Sequence[str], config: BuildConfig, out: Path) -> int:
@@ -27,7 +26,7 @@ def sample_games(files: Sequence[str], config: BuildConfig, out: Path) -> int:
     band_low, band_high = config.rating_band
     estimate = ("TRY_CAST(split_part(TimeControl, '+', 1) AS INTEGER)"
                 " + 40 * TRY_CAST(split_part(TimeControl, '+', 2) AS INTEGER)")
-    con = duckdb.connect()
+    con = connect()
     con.execute(f"CREATE TABLE sample AS SELECT 0::BIGINT AS seq, {KEPT_COLUMNS} FROM read_parquet(?) LIMIT 0", [files[0]])
     taken = 0
     for index, file in enumerate(files):

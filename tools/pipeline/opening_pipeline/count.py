@@ -92,3 +92,20 @@ def _walk(game: GameRow, tree: EcoTree, band: tuple[int, int], plies_past_eco: i
             moves.setdefault((from_key, move.uci()), (canonical, to_key))
         from_key, distance = to_key, to_distance
     return positions, moves
+
+
+def merge_counts(parts: Iterable[Counts]) -> Counts:
+    """Sums counts from chunks of games; the result equals counting all the games at once."""
+    total = Counts()
+    for part in parts:
+        total.games_used += part.games_used
+        total.games_skipped += part.games_skipped
+        for key, games in part.positions.items():
+            total.positions[key] = total.positions.get(key, 0) + games
+        for move_id, move in part.moves.items():
+            entry = total.moves.setdefault(move_id, MoveCount(move.from_key, move.uci, move.san, move.to_key))
+            entry.games += move.games
+            entry.white += move.white
+            entry.draws += move.draws
+            entry.black += move.black
+    return total

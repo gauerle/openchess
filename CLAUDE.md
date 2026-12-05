@@ -6,13 +6,14 @@
 
 - **No AI-generated chess explanations, anywhere** (principle 3, D5). Not in UI text, comments, fixtures or test names. Data-derived sentences only when labelled "from game data".
 - `packages/core` stays pure: no UI, no `node:fs`, no `Date.now()` or `Math.random()` in `src/` (the clock comes in as input).
-- Position keys come only from `positionKey()` in `packages/core/src/position-key.ts`. The pipeline must match `fixtures/position-keys.json`.
+- Position keys come only from `positionKey()` in `packages/core/src/position-key.ts`; the pipeline's `position_key()` (`board.epd()`) must match `fixtures/position-keys.json` and core's ECO golden numbers.
+- Bundles hold only totals per position and move: no usernames, game links or dates.
 - ECO data is pinned: see `packages/core/data/eco/SOURCE.md`. Update the files and the commit together.
 - Ask the founder before any choice the directives don't settle.
 
 ## Stack
 
-pnpm workspaces · TypeScript (strict) · Vitest · fast-check · chessops. Later (not yet installed): ts-fsrs, React PWA with chessground, Tailwind, sql.js, Dexie, Stockfish WASM; Python + DuckDB pipeline. See §10.
+pnpm workspaces · TypeScript (strict) · Vitest · fast-check · chessops. Pipeline: Python 3.12 venv, DuckDB, python-chess, pytest. Later (not yet installed): ts-fsrs, React PWA with chessground, Tailwind, sql.js, Dexie, Stockfish WASM. See §10.
 
 ## Layout
 
@@ -20,7 +21,9 @@ pnpm workspaces · TypeScript (strict) · Vitest · fast-check · chessops. Late
 |---|---|
 | `packages/core` | Position keys, SAN replay, ECO parser and graph (`src/`), vendored ECO data (`data/eco/`), tests (`test/`) |
 | `apps/web` | React + Vite app (empty shell) |
-| `tools/pipeline` | Python + DuckDB bundle builder (empty until Phase 1) |
+| `tools/pipeline` | Python 3.12 + DuckDB bundle builder (`opening_pipeline/`, tests in `tests/`, parameters in `pipeline.toml`) |
+| `data/bundles/` | Built bundles (gzip SQLite, ≤ 5 MB), committed by the "Build bundle" workflow |
+| `.github/workflows/` | `build-bundle.yml`: the real bundle build, run by hand on GitHub Actions |
 | `fixtures/` | Golden cases shared by `core` and the pipeline |
 | `docs/shaping/`, `docs/superpowers/plans/` | Shaping docs and implementation plans per phase |
 
@@ -33,7 +36,10 @@ pnpm typecheck
 pnpm build
 pnpm --filter @opening-trainer/core test   # core only
 FC_SEED=42 pnpm --filter @opening-trainer/core test   # property tests with another seed (default 20261203)
+cd tools/pipeline && .venv/bin/pytest                # pipeline tests (fixtures only, no downloads)
 ```
+
+The real bundle build streams ~70 GB and runs only on GitHub Actions (Actions → Build bundle). Never run it locally against Hugging Face.
 
 ## How we work (§14)
 

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import chess
-import duckdb
+
+from opening_pipeline.db import connect
 
 EVALS_GLOB = "hf://datasets/Lichess/chess-position-evaluations/data/*.parquet"
 
@@ -29,11 +30,10 @@ def best_evals(keys: Iterable[str], sources: Sequence[str], cache: Path) -> dict
     wanted = sorted(set(keys))
     digest = hashlib.sha256("\n".join(wanted + ["--"] + list(sources)).encode()).hexdigest()[:16]
     cached = cache / f"evals-{digest}.parquet"
-    con = duckdb.connect()
+    con = connect()
     if not cached.exists():
         cache.mkdir(parents=True, exist_ok=True)
-        con.execute("CREATE TABLE wanted (fields TEXT)")
-        con.executemany("INSERT INTO wanted VALUES (?)", [(_match_fields(k),) for k in set(wanted)])
+        con.execute("CREATE TABLE wanted AS SELECT DISTINCT unnest(?::TEXT[]) AS fields", [[_match_fields(k) for k in wanted]])
         candidates = con.execute(
             """SELECT fen, line, CAST(depth AS INTEGER), knodes, cp, mate
                FROM read_parquet(?)
@@ -50,9 +50,12 @@ def best_evals(keys: Iterable[str], sources: Sequence[str], cache: Path) -> dict
             rank = (-depth, -(knodes or 0), line or "")
             if key not in best or rank < best[key][0]:
                 best[key] = (rank, cp, mate, depth)
-        con.execute("CREATE TABLE result (key TEXT, cp INTEGER, mate INTEGER, depth INTEGER)")
-        con.executemany("INSERT INTO result VALUES (?, ?, ?, ?)",
-                        [(k, cp, mate, depth) for k, (_, cp, mate, depth) in sorted(best.items())])
+        rows = sorted((k, cp, mate, depth) for k, (_, cp, mate, depth) in best.items())
+        con.execute(
+            "CREATE TABLE result AS SELECT unnest(?::TEXT[]) AS key, unnest(?::INTEGER[]) AS cp, "
+            "unnest(?::INTEGER[]) AS mate, unnest(?::INTEGER[]) AS depth",
+            [[r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], [r[3] for r in rows]],
+        )
         con.execute(f"COPY (SELECT * FROM result ORDER BY key) TO '{cached}' (FORMAT parquet)")
     rows = con.execute(f"SELECT key, cp, mate, depth FROM '{cached}'").fetchall()
     return {key: Eval(cp, mate, depth) for key, cp, mate, depth in rows}
