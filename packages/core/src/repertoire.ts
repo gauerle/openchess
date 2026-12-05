@@ -3,9 +3,10 @@ import { parseFen } from 'chessops/fen';
 import { makeSan } from 'chessops/san';
 import { parseUci } from 'chessops/util';
 import { ecoNameAt, type EcoGraph } from './eco/graph';
-import { sideToMove, terminalEvaluation, winPercent, type OpeningData, type Side } from './opening-data';
+import { sideToMove, terminalEvaluation, type OpeningData, type Side } from './opening-data';
 import { positionKey, type PositionKey } from './position-key';
 import { practicalMove, type MoveReason } from './practical';
+import { practicalEstimate, practicalModelFor, type PracticalModel } from './practical-eval';
 import { parseSanLenient } from './replay';
 import { normaliseUci, standardUci } from './uci';
 
@@ -33,8 +34,9 @@ export interface RepertoireSettings {
   /** Repertoire depth: after your `depth`-th move no replies are followed (§4.2; 1–15). */
   depth: number;
   /**
-   * Advantage stop: after your move into a position whose evaluation gives you at least this win
-   * percentage, no replies are followed from it (§4.2). Above 100 it never applies.
+   * Advantage stop: after your move into a position where your expected score at your rating
+   * (`practicalEstimate`) is at least this percentage and no covered reply refutes the move, no
+   * replies are followed from it (§4.2). Above 100 it never applies.
    */
   advantageStop: number;
 }
@@ -65,9 +67,10 @@ export interface Card {
    */
   pickId: number;
   /**
-   * Set when no replies are followed after this card's move: `'advantage'` when the position after
-   * the move reaches `advantageStop` for you, else `'depth'` when this is your `depth`-th move
-   * (or, after a transposition, when the move that first reached that position was).
+   * Set when no replies are followed after this card's move: `'advantage'` when
+   * `practicalEstimate` on the position after the move stops the line, else `'depth'` when this is
+   * your `depth`-th move. After a transposition into a position first reached at an earlier ply,
+   * both are judged there: by the move that first reached it, with its ply, reach and tree parents.
    */
   stop?: LineStop;
 }
@@ -225,22 +228,15 @@ function moveNumber(ply: number): number {
 
 /**
  * Why no replies are followed after your move at ply `ply` into `to` (§4.2): the advantage stop
- * when `to` has an evaluation (the bundle's, else a finished game's) giving `side` at least
- * `advantageStop` percent; else the depth stop at your `depth`-th move; else none.
+ * when `advantage` says so for `to`, else the depth stop at your `depth`-th move, else none.
  */
 function lineStop(
-  data: OpeningData,
-  side: Side,
   settings: RepertoireSettings,
   ply: number,
   to: PositionKey | undefined,
+  advantage: (to: PositionKey) => boolean,
 ): LineStop | undefined {
-  // Above 100% the advantage stop never applies: skip reading the evaluation.
-  const evaluation =
-    settings.advantageStop <= 100 && to !== undefined
-      ? (data.positions.get(to)?.evaluation ?? terminalEvaluation(to))
-      : undefined;
-  if (evaluation && winPercent(evaluation, side) >= settings.advantageStop) return 'advantage';
+  if (to !== undefined && advantage(to)) return 'advantage';
   if (moveNumber(ply) >= settings.depth) return 'depth';
   return undefined;
 }
@@ -264,8 +260,10 @@ function compareUci(a: string, b: string): number {
  * in the tree at an earlier ply is ignored (no cycles).
  *
  * Where a line stops (§4.2): no replies are followed after your `depth`-th move, nor from a
- * position after your move whose evaluation gives you at least `advantageStop` percent. That
- * position stays in the tree, and the card whose move reaches it carries the `stop`.
+ * position after your move where `practicalEstimate` stops the line (judged with the position's
+ * ply, reach and parent moves in the tree, and the pinned model for the bundle's `meta` band and
+ * time control; with no such model the advantage stop is off). That position stays in the tree,
+ * and the card whose move reaches it carries the `stop`.
  *
  * Throws a `RangeError` when `depth` is not a whole number from 1 to 15, or `advantageStop` is NaN.
  */
@@ -329,6 +327,23 @@ function buildSide(
       list.push({ pickId: line.pick.id, move });
     });
   }
+
+  // The advantage stop at a position after your move, judged once with its ply, reach and tree
+  // parents (all final once the position is in the tree). Off above 100% or without a model.
+  const model: PracticalModel | undefined = settings.advantageStop <= 100 ? practicalModelFor(data.meta) : undefined;
+  const advantages = new Map<PositionKey, boolean>();
+  const advantage = (to: PositionKey): boolean => {
+    if (!model) return false;
+    const known = advantages.get(to);
+    if (known !== undefined) return known;
+    const ply = plyOf.get(to);
+    // Every position after one of your moves is in the tree (see the card loop below).
+    const stops =
+      ply !== undefined &&
+      practicalEstimate(data, model, side, to, ply, reach.get(to)!, settings, arrivals.get(to)!).stops;
+    advantages.set(to, stops);
+    return stops;
+  };
 
   const choices = new Map<PositionKey, Choice | undefined>();
   const choose = (key: PositionKey): Choice | undefined => {
@@ -394,7 +409,7 @@ function buildSide(
         continue;
       }
       // Past the start, an opponent position in layer `ply` is reached by your moves at `ply - 1`.
-      if (ply > 0 && lineStop(data, side, settings, ply - 1, key)) continue;
+      if (ply > 0 && lineStop(settings, ply - 1, key, advantage)) continue;
       const position = data.positions.get(key);
       if (!position) continue;
       const total = position.moves.reduce((sum, m) => sum + m.games, 0);
@@ -470,9 +485,11 @@ function buildSide(
     const scope = open.get(key);
     const ply = plyOf.get(key)!;
     // A move into a position that entered the tree at an earlier ply: the stop there is the one
-    // judged at that ply, where its replies were (or were not) followed.
+    // judged at that ply, where its replies were (or were not) followed. Your move carries the
+    // card's full reach, so its position is always in the tree (the depth limit ends every line
+    // before the ply cap).
     const targetPly = choice.to !== undefined ? plyOf.get(choice.to) : undefined;
-    const stop = lineStop(data, side, settings, targetPly !== undefined ? targetPly - 1 : ply, choice.to);
+    const stop = lineStop(settings, targetPly !== undefined ? targetPly - 1 : ply, choice.to, advantage);
     cards.set(key, {
       key,
       side,

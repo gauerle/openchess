@@ -22,7 +22,7 @@ import {
 } from '../src/index';
 import { loadBundleData } from './bundle-data';
 import { loadVendoredEco } from './eco-data';
-import { fixtureData, type FixtureEntry } from './opening-fixture';
+import { BAND_META, fixtureData, type FixtureEntry } from './opening-fixture';
 
 function key(sans: string[]): PositionKey {
   const result = keyAfterMoves(sans);
@@ -149,10 +149,12 @@ describe('splitLessons', () => {
   });
 
   it('stops a lesson at a card whose move stops the line', () => {
-    // 2.Nf3 reaches +2.0 for White: at advantage stop 60 no reply is followed after it.
-    const data = fixtureData([
-      ...singleLine(nine).map((e, i) => (i === 2 ? { ...e, cp: 200 } : e)),
-    ]);
+    // Your 1,000 games with 2.Nf3 score 700 points and the one reply 2…Nc6 leaves +3.0 for White:
+    // at advantage stop 60 no reply is followed after 2.Nf3.
+    const data = fixtureData(
+      singleLine(nine).map((e, i) => (i === 2 ? { ...e, white: 700, black: 300 } : i === 3 ? { ...e, cp: 300 } : e)),
+      BAND_META,
+    );
     const advantage = buildRepertoire(data, noNames, [kingsPawn], none, settings(100, { advantageStop: 60 }));
     expect(advantage.cards.get(k(2))!.stop).toBe('advantage');
     expect(splitLessons(advantage, names(), 6).map((l) => l.cards)).toEqual([[k(0), k(2)]]);
@@ -436,11 +438,13 @@ describe('splitLessons on the committed bundle', () => {
       for (const l of lessons) sizes[l.cards.length - 1]!++;
       return { cards: rep.cards.size, lessons: lessons.length, sizes };
     };
-    // Measured 2026-12-05 on the rebuilt bundle (evaluation fix e71c155); sizes[i] = lessons of i + 1 cards.
+    // Measured 2026-12-05 on the rebuilt bundle (evaluation fix e71c155) with the blended advantage
+    // stop (run 47579777919); sizes[i] = lessons of i + 1 cards. Before the blend: 1.e4 62 cards,
+    // 32 lessons [15, 10, 4, 1, 1, 1]; 1.d4 unchanged; 1.e4 c5 49 cards, 25 lessons [12, 6, 5, 1, 0, 1].
     // At length 6 every one-card lesson ends at a card with no child card: its replies are all
     // below the goal, or its move stops the line.
-    expect(measure(realPicks[0]!)).toEqual({ cards: 62, lessons: 32, sizes: [15, 10, 4, 1, 1, 1] });
+    expect(measure(realPicks[0]!)).toEqual({ cards: 62, lessons: 33, sizes: [17, 9, 4, 1, 1, 1] });
     expect(measure(realPicks[1]!)).toEqual({ cards: 59, lessons: 34, sizes: [18, 11, 3, 1, 0, 1] });
-    expect(measure(realPicks[2]!)).toEqual({ cards: 49, lessons: 25, sizes: [12, 6, 5, 1, 0, 1] });
+    expect(measure(realPicks[2]!)).toEqual({ cards: 46, lessons: 24, sizes: [12, 6, 4, 1, 0, 1] });
   });
 });

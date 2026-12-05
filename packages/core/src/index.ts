@@ -19,6 +19,15 @@ export {
 } from './opening-data';
 export { practicalMove, type MoveReason } from './practical';
 export {
+  expectedScore,
+  practicalEstimate,
+  practicalModelFor,
+  PRACTICAL_800_999_RAPID,
+  PRACTICAL_MODELS,
+  type PracticalEstimate,
+  type PracticalModel,
+} from './practical-eval';
+export {
   buildRepertoire,
   PLY_CAP,
   type AcceptedEntry,

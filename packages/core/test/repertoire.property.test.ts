@@ -7,14 +7,15 @@ import {
   buildEcoGraph,
   buildRepertoire,
   positionKey,
+  practicalEstimate,
+  practicalModelFor,
   sideToMove,
-  terminalEvaluation,
-  winPercent,
   type AcceptedEntry,
   type EcoGraph,
   type OpeningData,
   type Pick,
   type PositionKey,
+  type PracticalModel,
   type RepertoireSettings,
   type Side,
   type SideTree,
@@ -34,8 +35,11 @@ const picks: Pick[] = [
 
 let data: OpeningData;
 let eco: EcoGraph;
+let model: PracticalModel;
 beforeAll(() => {
   data = loadBundleData();
+  model = practicalModelFor(data.meta)!;
+  expect(model).toBeDefined();
   const graph = buildEcoGraph(loadVendoredEco());
   if (!graph.ok) throw new Error(JSON.stringify(graph.error));
   eco = graph.value;
@@ -53,10 +57,14 @@ const settingsArb: fc.Arbitrary<RepertoireSettings> = fc.record({
 /** Your move number at a card on ply `ply`: ⌊ply / 2⌋ + 1. */
 const moveNumber = (ply: number): number => Math.floor(ply / 2) + 1;
 
-/** Your win % at `key` from the bundle's evaluation, else a finished game's; undefined without either. */
-function winAt(key: PositionKey, side: Side): number | undefined {
-  const evaluation = data.positions.get(key)?.evaluation ?? terminalEvaluation(key);
-  return evaluation && winPercent(evaluation, side);
+/**
+ * Whether the advantage stop applies at `key`, a tree position after your move: the practical
+ * estimate from its ply, reach and parent moves in the tree (§4.2); never with the stop off.
+ */
+function advantageAt(tree: SideTree, plyOf: (k: PositionKey) => number, key: PositionKey, side: Side,
+  settings: RepertoireSettings): boolean {
+  if (settings.advantageStop > 100) return false;
+  return practicalEstimate(data, model, side, key, plyOf(key), tree.reach.get(key)!, settings, tree.parents.get(key)!).stops;
 }
 
 /** The position after `uci` (standard UCI) from `from`. */
@@ -129,10 +137,14 @@ describe('repertoire reach properties (§14)', () => {
         for (const card of rep.cards.values()) {
           expect(moveNumber(card.ply)).toBeLessThanOrEqual(settings.depth);
           const to = after(card.key, card.accepted[0]!);
+          // Your move's position is in the tree (your move carries the card's reach), at this ply
+          // or, after a transposition, at an earlier one.
+          expect(tree.reach.has(to)).toBe(true);
+          expect(plyOf(to)).toBeLessThanOrEqual(card.ply + 1);
           // The move number of the move that first reached `to` (this one, unless `to` entered earlier).
-          const n = tree.reach.has(to) ? moveNumber(plyOf(to) - 1) : moveNumber(card.ply);
-          const win = winAt(to, pick.side);
-          const advantage = win !== undefined && win >= settings.advantageStop;
+          const n = moveNumber(plyOf(to) - 1);
+          // 'advantage' exactly when the estimate on `to` stops; else the depth.
+          const advantage = advantageAt(tree, plyOf, to, pick.side, settings);
           expect(card.stop).toBe(advantage ? 'advantage' : n >= settings.depth ? 'depth' : undefined);
           if (card.stop) stoppedAt.add(to);
         }
@@ -157,7 +169,7 @@ describe('repertoire reach properties (§14)', () => {
         // The moves the scope follows from a tree position: your card's first accepted move; the
         // opponent's moves with games where Σ ≥ minGames (a Black pick follows only 1.e4 from the
         // start), except after your move where a stop applies: your `depth`-th move, or a position
-        // that gives you at least `advantageStop`.
+        // whose practical estimate stops the line.
         const followed = (from: PositionKey, ply: number): { uci: string; to: PositionKey; probability: number }[] => {
           const position = data.positions.get(from);
           if (!position) return [];
@@ -167,8 +179,7 @@ describe('repertoire reach properties (§14)', () => {
             return move ? [{ uci: move.uci, to: move.to, probability: 1 }] : [];
           }
           if (ply > 0) {
-            const win = winAt(from, pick.side);
-            if (moveNumber(ply - 1) >= settings.depth || (win !== undefined && win >= settings.advantageStop)) return [];
+            if (moveNumber(ply - 1) >= settings.depth || advantageAt(tree, plyOf, from, pick.side, settings)) return [];
           }
           const total = position.moves.reduce((sum, m) => sum + m.games, 0);
           if (total < 50) return [];

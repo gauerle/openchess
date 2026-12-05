@@ -26,11 +26,21 @@ export interface FixtureEntry {
   black?: number;
 }
 
+/** The committed bundle's band and time control: the pinned practical model applies to them. */
+export const BAND_META: readonly (readonly [string, string])[] = [
+  ['rating_band', '800-1000'],
+  ['time_control', 'rapid'],
+];
+
 /**
  * Builds opening data from SAN lines: each entry adds one move after `line`, with the keys computed.
- * A position's `games` is the larger of the games of the moves into it and out of it.
+ * A position's `games` is the larger of the games of the moves into it and out of it. `meta` is
+ * empty unless given (then no practical model applies and the advantage stop is off).
  */
-export function fixtureData(entries: readonly FixtureEntry[]): OpeningData {
+export function fixtureData(
+  entries: readonly FixtureEntry[],
+  meta: readonly (readonly [string, string])[] = [],
+): OpeningData {
   const games = new Map<PositionKey, { into: number; out: number }>();
   const evals = new Map<PositionKey, { cp: number | null; mate: number | null }>();
   const moves: MoveRow[] = [];
@@ -61,5 +71,5 @@ export function fixtureData(entries: readonly FixtureEntry[]): OpeningData {
     const e = evals.get(key);
     return [key, Math.max(into, out), e?.cp ?? null, e?.mate ?? null, e ? 30 : null];
   });
-  return openingDataFromRows([], positions, moves);
+  return openingDataFromRows(meta, positions, moves);
 }
