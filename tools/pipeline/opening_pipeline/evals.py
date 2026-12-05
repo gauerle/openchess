@@ -8,6 +8,7 @@ from pathlib import Path
 import chess
 
 from opening_pipeline.db import connect
+from opening_pipeline.fetch import local_files
 
 EVALS_GLOB = "hf://datasets/Lichess/chess-position-evaluations/data/*.parquet"
 
@@ -34,13 +35,15 @@ def best_evals(keys: Iterable[str], sources: Sequence[str], cache: Path) -> dict
     if not cached.exists():
         cache.mkdir(parents=True, exist_ok=True)
         con.execute("CREATE TABLE wanted AS SELECT DISTINCT unnest(?::TEXT[]) AS fields", [[_match_fields(k) for k in wanted]])
-        candidates = con.execute(
-            """SELECT fen, line, CAST(depth AS INTEGER), knodes, cp, mate
-               FROM read_parquet(?)
-               WHERE split_part(fen, ' ', 1) || ' ' || split_part(fen, ' ', 2) || ' ' || split_part(fen, ' ', 4)
-                     IN (SELECT fields FROM wanted)""",
-            [list(sources)],
-        ).fetchall()
+        candidates = []
+        for source in local_files(sources):  # hf:// files are downloaded whole, one at a time
+            candidates += con.execute(
+                """SELECT fen, line, CAST(depth AS INTEGER), knodes, cp, mate
+                   FROM read_parquet(?)
+                   WHERE split_part(fen, ' ', 1) || ' ' || split_part(fen, ' ', 2) || ' ' || split_part(fen, ' ', 4)
+                         IN (SELECT fields FROM wanted)""",
+                [str(source)],
+            ).fetchall()
         wanted_set = set(wanted)
         best: dict[str, tuple] = {}
         for fen, line, depth, knodes, cp, mate in candidates:

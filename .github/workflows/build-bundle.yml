@@ -1,6 +1,7 @@
 # Builds the data bundle on GitHub's servers (DIRECTIVES.md §9; docs/shaping/phase-1.md).
 # Run it by hand: Actions -> "Build bundle" -> Run workflow, on the branch to update.
-# It streams one month of Lichess games (~57 GB) and the evaluations' fen column (~11 GB),
+# It downloads one month of Lichess games (62.5 GB) and the evaluations (44 GB) one file at a time
+# (whole files: DuckDB's range reads over hf:// hit Hugging Face's rate limit), deleting each after use,
 # then commits only the bundle (<= 5 MB) to that branch.
 name: Build bundle
 
@@ -19,6 +20,7 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     defaults:
       run:
+        shell: bash  # explicit bash adds -o pipefail, so `build | tee` fails when the build does
         working-directory: tools/pipeline
     steps:
       - uses: actions/checkout@v7

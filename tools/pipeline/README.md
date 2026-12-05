@@ -17,7 +17,7 @@ The tests use small fixture files only; nothing is downloaded.
 
 ## Building a bundle
 
-The real build streams about 57 GB of games and 11 GB of evaluations, so it runs on GitHub Actions, not locally. In the repository on GitHub, go to **Actions**, choose **Build bundle**, then **Run workflow**, and pick the branch. The workflow:
+The real build downloads about 62.5 GB of games and 44 GB of evaluations, one whole file at a time, deleting each after use (`fetch.py`), so it runs on GitHub Actions, not locally. In the repository on GitHub, go to **Actions**, choose **Build bundle**, then **Run workflow**, and pick the branch. The workflow:
 
 1. runs the tests,
 2. builds the bundle with `python -m opening_pipeline.build --config pipeline.toml`,
@@ -35,6 +35,7 @@ Parameters live in `pipeline.toml`. Locally you can run the same code on your ow
 |---|---|
 | `keys.py` | Position keys, the same as `core` (checked against `fixtures/position-keys.json`) |
 | `eco.py` | ECO tree from `packages/core/data/eco` (7,983 positions, as in `core`) |
+| `fetch.py` | Whole-file downloads from Hugging Face, one at a time (DuckDB's range reads over `hf://` hit the rate limit) |
 | `sample.py` | DuckDB filter by time control and rating band; keeps only Elos, result and moves |
 | `count.py` | Replays games; counts positions and in-band moves up to 8 plies past the ECO tree |
 | `evals.py` | Best evaluation per position (deepest, then most nodes) |

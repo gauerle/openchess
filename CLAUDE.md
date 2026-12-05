@@ -39,7 +39,7 @@ FC_SEED=42 pnpm --filter @opening-trainer/core test   # property tests with anot
 cd tools/pipeline && .venv/bin/pytest                # pipeline tests (fixtures only, no downloads)
 ```
 
-The real bundle build streams ~70 GB and runs only on GitHub Actions (Actions → Build bundle). Never run it locally against Hugging Face.
+The real bundle build downloads ~107 GB (one file at a time) and runs only on GitHub Actions (Actions → Build bundle). Never run it locally against Hugging Face.
 
 ## How we work (§14)
 
