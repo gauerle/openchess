@@ -165,8 +165,11 @@ export interface AcceptedEntry { key: PositionKey; moves: string[]; source: 'int
 export interface RepertoireSettings { coverage: number; minGames: number }
 export interface Card { key: PositionKey; side: Side; accepted: string[]; reason: MoveReason; reach: number; ply: number;
   path: { uci: string; san: string }[]; name: string; pickId: number }
-export interface Repertoire { cards: ReadonlyMap<PositionKey, Card>; reach: ReadonlyMap<PositionKey, number>;
-  parents: ReadonlyMap<PositionKey, { from: PositionKey; uci: string; san: string }[]>; conflicts: { pickId: number; key: PositionKey; keptPickId: number }[] }
+// Reach and parents are per side: a position can be a card in one side's tree and an opponent position in the other's.
+// `cards` stays one map: a card is a position where you are to move, so White and Black cards never share a key.
+export interface SideTree { reach: ReadonlyMap<PositionKey, number>; parents: ReadonlyMap<PositionKey, { from: PositionKey; uci: string; san: string }[]> }
+export interface Repertoire { cards: ReadonlyMap<PositionKey, Card>; sides: Readonly<Record<Side, SideTree>>;
+  conflicts: { pickId: number; key: PositionKey; keptPickId: number }[] }
 export function buildRepertoire(data: OpeningData, eco: EcoGraph, picks: readonly Pick[],
   accepted: ReadonlyMap<PositionKey, AcceptedEntry>, settings: RepertoireSettings): Repertoire;
 ```
@@ -183,9 +186,9 @@ test('accepted entries win over picks', ...);               // start accepted ['
 test('the earlier pick wins a conflict and it is reported', ...);
 test('two picks sharing moves give one card per position', ...); // Italian + Ruy Lopez: card after 1.e4 e5 2.Nf3 Nc6 appears once with both continuations below it
 test('cards are named by the deepest ECO line on their path', ...); // card after 1.e4 c5 → 'Sicilian Defense'
-test('real bundle: White after 1.e4 at 1 in 100', ...);     // pick B00 King's Pawn Game; record the card count in the test; it must be between 40 and 90 (F3 prototype: 63)
+test('real bundle: White after 1.e4 at 1 in 100', ...);     // pick B00 King's Pawn Game; record the card count in the test; it must be between 40 and 90 (F3 prototype: 63; built: 64 = the start card + 63)
 ```
-Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle, a White pick of 1.e4 or 1.d4 and coverage in [20, 500], every position in `reach` other than the start has reach = Σ over its `parents` of (parent reach × probability of that move), where your move's probability is 1 and an opponent move's is games / Σ; and every card's reach ≥ 1 / coverage.
+Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle, a White pick of 1.e4 or 1.d4 and coverage in [20, 500], every position in `sides[side].reach` other than the start has reach = Σ over its `sides[side].parents` of (parent reach × probability of that move), where your move's probability is 1 and an opponent move's is games / Σ; and every card's reach ≥ 1 / coverage.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well).
 - [ ] **Step 5: Commit** `feat(core): repertoire from picks with reach over transpositions`
 

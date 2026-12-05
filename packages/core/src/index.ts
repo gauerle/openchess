@@ -18,3 +18,15 @@ export {
   type Side,
 } from './opening-data';
 export { practicalMove, type MoveReason } from './practical';
+export {
+  buildRepertoire,
+  PLY_CAP,
+  type AcceptedEntry,
+  type Card,
+  type Conflict,
+  type ParentEdge,
+  type Pick,
+  type Repertoire,
+  type RepertoireSettings,
+  type SideTree,
+} from './repertoire';
