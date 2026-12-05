@@ -55,7 +55,7 @@ function compare(a: string, b: string): number {
  * first card's parent card is moved to just after that lesson (lessons moved behind the same lesson
  * keep their order, and a lesson moved behind a moved lesson comes right after it).
  *
- * Throws a RangeError unless `lessonLength` is a whole number from 1 to 12.
+ * Throws a RangeError unless `lessonLength` is a whole number from 1 to `MAX_LESSON_LENGTH`.
  */
 export function splitLessons(
   rep: Repertoire,
@@ -110,7 +110,7 @@ export function splitLessons(
   for (const lesson of lessons) {
     const parent = parentLesson.get(lesson.id);
     if (parent === undefined || placed.has(parent)) place(lesson);
-    else (waiting.get(parent) ?? waiting.set(parent, []).get(parent)!).push(lesson);
+    else push(waiting, parent, lesson);
   }
   return ordered;
 }
@@ -162,4 +162,10 @@ function keysAlong(card: Card): PositionKey[] {
     keys.push(positionKey(pos));
   }
   return keys;
+}
+
+function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
 }

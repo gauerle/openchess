@@ -118,7 +118,6 @@ describe('splitLessons', () => {
     for (const bad of [0, 13, 2.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => splitLessons(rep, names(), bad)).toThrow(RangeError);
     }
-    expect(splitLessons(rep, names(), 12)).toHaveLength(1);
   });
 
   it('stops a lesson where no reply is above the goal', () => {
@@ -209,6 +208,41 @@ describe('splitLessons', () => {
       [both, 0.7],
       [key(['d4', 'Nf6', 'c4', 'g6']), 0.3],
     ]);
+  });
+
+  it('lists lessons held back for one lesson by reach, each followed by its own held lessons', () => {
+    // Cards: start; P after 1.e4 e5; A after 2.Nf3 Nc6 and B after 2.Nf3 d6, both growing from P;
+    // C after 3.Bc4 Bc5 and D after 3.Bc4 Nf6, both growing from A; and the card after 1.e4 c5.
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 1000 },
+      { line: ['e4'], san: 'c5', games: 500 },
+      { line: ['e4'], san: 'e5', games: 500 },
+      { line: ['e4', 'c5'], san: 'Nf3', games: 500 },
+      { line: ['e4', 'e5'], san: 'Nf3', games: 500 },
+      { line: ['e4', 'e5', 'Nf3'], san: 'Nc6', games: 250 },
+      { line: ['e4', 'e5', 'Nf3'], san: 'd6', games: 250 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6'], san: 'Bc4', games: 250 },
+      { line: ['e4', 'e5', 'Nf3', 'd6'], san: 'd4', games: 250 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'], san: 'Bc5', games: 250 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'], san: 'Nf6', games: 250 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'], san: 'c3', games: 250 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6'], san: 'd3', games: 250 },
+    ]);
+    const built = buildRepertoire(data, noNames, [kingsPawn], none, settings(100));
+    const [sicilian, p, a, b, c, d] = [['e4', 'c5'], ['e4', 'e5'], ['e4', 'e5', 'Nf3', 'Nc6'], ['e4', 'e5', 'Nf3', 'd6'],
+      ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6']].map(key);
+    // Reach set by hand (transpositions can raise a deeper card's reach above its parent's): by
+    // reach alone A, C, B and D would all come before P; C comes before A's sibling B, D after it.
+    const reach = new Map([[start, 1], [sicilian!, 0.5], [a!, 0.4], [c!, 0.35], [b!, 0.3], [d!, 0.25], [p!, 0.2]]);
+    expect(new Set(built.cards.keys())).toEqual(new Set(reach.keys()));
+    const rep: Repertoire = {
+      ...built,
+      cards: new Map([...built.cards].map(([k, card]) => [k, { ...card, reach: reach.get(k)! }])),
+    };
+
+    // P's held lessons A and B by reach, each followed by its own held lessons: C and D by reach
+    // right after A (D waits too: A is still held when D's turn comes).
+    expect(splitLessons(rep, names(), 1).map((l) => l.cards[0])).toEqual([start, sicilian, p, a, c, d, b]);
   });
 
   it('gives each side its own lessons, and Black lessons start after White\'s first move', () => {
@@ -311,14 +345,22 @@ function checkLessons(rep: Repertoire, lessons: Lesson[], lessonLength: number):
   const children = childCards(rep);
   const lessonOf = new Map(lessons.flatMap((l, i) => l.cards.map((c) => [c, i] as const)));
   const parentCard = new Map([...children].flatMap(([p, cs]) => cs.map((c) => [c.key, p] as const)));
-  // A lesson is held back when, by reach and id, it would come before the lesson holding its first
-  // card's parent card.
+  /** Indexes of the lessons a lesson grows from, through the parent cards of their first cards. */
+  const ancestors = (i: number): number[] => {
+    const found: number[] = [];
+    for (let p = parentCard.get(lessons[i]!.cards[0]!); p !== undefined; ) {
+      const at = lessonOf.get(p)!;
+      found.push(at);
+      p = parentCard.get(lessons[at]!.cards[0]!);
+    }
+    return found;
+  };
+  // A lesson is held back when, by reach and id, it would come before a lesson it grows from: its
+  // parent lesson, or a lesson its parent lesson waits for.
   const sorted = [...lessons].sort(byReachThenId);
   const sortedAt = new Map(sorted.map((l, i) => [l.id, i]));
-  const heldBack = (l: Lesson): boolean => {
-    const p = parentCard.get(l.cards[0]!);
-    return p !== undefined && sortedAt.get(lessons[lessonOf.get(p)!]!.id)! > sortedAt.get(l.id)!;
-  };
+  const heldBack = (i: number): boolean =>
+    ancestors(i).some((a) => sortedAt.get(lessons[a]!.id)! > sortedAt.get(lessons[i]!.id)!);
 
   // A card whose move stops the line has no child card.
   for (const card of rep.cards.values()) if (card.stop) expect(children.get(card.key)).toBeUndefined();
@@ -350,9 +392,18 @@ function checkLessons(rep: Repertoire, lessons: Lesson[], lessonLength: number):
     const parent = parentCard.get(lesson.cards[0]!);
     if (parent !== undefined) expect(lessonOf.get(parent)!).toBeLessThan(i);
     // Otherwise the order is reach descending, then id: a lesson listed right after one it would
-    // sort before was held back for its parent lesson, or comes right after one that was.
+    // sort before was held back, or comes right after one that was.
     const prev = lessons[i - 1];
-    if (prev && byReachThenId(prev, lesson) > 0) expect(heldBack(lesson) || heldBack(prev)).toBe(true);
+    if (prev && byReachThenId(prev, lesson) > 0) expect(heldBack(i) || heldBack(i - 1)).toBe(true);
+    // A held lesson comes after its parent lesson with only held lessons growing from that parent
+    // lesson between them.
+    if (heldBack(i)) {
+      const from = lessonOf.get(parent!)!;
+      for (let j = from + 1; j < i; j++) {
+        expect(heldBack(j)).toBe(true);
+        expect(ancestors(j)).toContain(from);
+      }
+    }
   });
 }
 
@@ -386,8 +437,8 @@ describe('splitLessons on the committed bundle', () => {
       return { cards: rep.cards.size, lessons: lessons.length, sizes };
     };
     // Measured 2026-12-05; sizes[i] = lessons of i + 1 cards.
-    // Most one-card lessons are side lines whose replies are all below the goal, or whose move
-    // reaches the advantage stop.
+    // At length 6 every one-card lesson ends at a card with no child card: its replies are all
+    // below the goal, or its move stops the line.
     expect(measure(realPicks[0]!)).toEqual({ cards: 46, lessons: 28, sizes: [19, 4, 3, 1, 0, 1] });
     expect(measure(realPicks[1]!)).toEqual({ cards: 55, lessons: 31, sizes: [15, 11, 4, 0, 0, 1] });
     expect(measure(realPicks[2]!)).toEqual({ cards: 47, lessons: 25, sizes: [13, 6, 4, 1, 0, 1] });
