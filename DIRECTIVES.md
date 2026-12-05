@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.2 · 2026-12-05 · Status: approved for version 1 (personal test build)
+Version 1.3 · 2026-12-05 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.3:** repertoire depth and advantage stop (§4.2); lessons end by length, ECO names label them (§5.3); step-by-step line builder in Milestone 0 (§12) (founder, 2026-12-05).
 
 **Changes in 1.2:** slip button in grading (§5.1); GitHub Pages hosting until Cloudflare (§10); `picks` store (§10).
 
@@ -59,12 +61,16 @@ Existing tools each solve part of the problem:
 ### 4.1 The position graph
 - **Node = position**, identified by a **position key**: normalised FEN with piece placement, side to move, castling rights and en passant square (only when a capture is actually possible); no move counters. One function in `core` produces keys, and the pipeline uses the same rules (shared test fixtures). Transpositions merge automatically.
 - **Edge = move**, with counts per rating band and per time control, results (win/draw/loss) and the engine evaluation of the resulting position.
-- **ECO labels:** the 3,865 named lines from `lichess-org/chess-openings` (CC0) are replayed into position keys. Named positions become lessons and give every position a readable name.
+- **ECO labels:** the 3,865 named lines from `lichess-org/chess-openings` (CC0) are replayed into position keys. Named positions name lessons and give every position a readable name.
 - ECO lines stop after a few moves and include both sides' choices, including dubious ones. They name things; they do not choose your moves. Beyond an ECO leaf, continuations come from the frequency data and evaluations.
 
 ### 4.2 Your repertoire
 - At **your** turn: one card per position, holding a **set of accepted moves** (usually one). Chosen by the "my move" preference (D11), always editable by hand.
 - At **the opponent's** turn: every reply whose position stays above the coverage goal, weighted by its frequency.
+- **Where a line stops** (founder, 2026-12-05):
+  - **Repertoire depth:** no cards after your `repertoireDepth`-th move (default 12, at most 15; user setting).
+  - **Advantage stop:** after your move, if the resulting position gives you a winning chance of at least `advantageStop` (default 60%, Lichess formula, from the position's evaluation; user setting), no opponent replies are followed from it. A position with no evaluation never stops a line.
+- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move.
 
 ### 4.3 Reach probability
 - Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position (transpositions get their extra weight).
@@ -122,10 +128,11 @@ Existing tools each solve part of the problem:
 - **Daily new cards:** default 10. **Session size:** default 10 due positions. Both user settings.
 - **Accuracy check:** if accuracy over the last 50 graded reviews drops below 85%, no new material until it recovers.
 
-**Where a lesson ends** — whichever comes first:
-1. the end of an ECO-named line;
-2. a position where every opponent reply is below the coverage goal;
-3. after 6 of your moves in that lesson.
+**Where a lesson ends** — whichever comes first (founder, 2026-12-05):
+1. after `lessonLength` of your moves in that lesson (default 6; user setting);
+2. where the line stops: every opponent reply is below the coverage goal, or the repertoire depth or the advantage stop (§4.2) applies.
+
+A lesson follows the most-reached line; side lines start their own lessons. ECO names label lessons (the deepest name on the lesson's line) but do not end them.
 
 ### 5.4 Interference (D10)
 Math Academy's approach, as described by Justin Skycak: interference is most likely when similar material is learned **at the same time or one right after the other**; it is reduced by **spacing similar material apart** and **mixing dissimilar material in a session**. Reviews are later mixed across many earlier topics.
@@ -224,6 +231,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 
 ### Milestone 0 — usable every day
 - Pick an opening by its ECO name; your moves are filled in from a small bundle checked into the repository (one sampled month, one rating band, one time control), editable by hand.
+- Build your lines step by step: walk the tree, see each move's game statistics and evaluation, choose your move, until you stop, reach the depth or reach an advantage (§4.2).
 - Drill screen: FSRS with learning steps, soft fails, grade mapping, credit only for unassisted moves.
 - Coverage goal and daily new-card limit, with the reason shown for every new item.
 - Wikibooks excerpts fetched live, with credit.

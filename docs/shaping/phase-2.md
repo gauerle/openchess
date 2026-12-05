@@ -52,7 +52,7 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | R4 | A move you have already learned never changes unless you change it, even when the bundle or settings change | Must-have |
 | R5 | Grading follows §5.1: Good / Hard / Again by the grade table, the 20 s threshold, soft fail "OK — but your move here is X" for sound moves, only unassisted moves count, retries in the same session are not recorded | Must-have |
 | R6 | Scheduling with FSRS (ts-fsrs v6): learning steps 1 min, 10 min; relearning 10 min; target retention 0.9 (user setting); default parameters (§5.2) | Must-have |
-| R7 | New material is ordered by reach probability (D8), grouped into lessons that end by the §5.3 rule, at most 10 new cards a day (user setting); a session holds at most 10 due positions (user setting) | Must-have |
+| R7 | New material is ordered by reach probability (D8), grouped into lessons that end by the §5.3 rule (see R21), at most 10 new cards a day (user setting); a session holds at most 10 due positions (user setting) | Must-have |
 | R8 | Every new item shows why it was chosen: its reach as "about 1 in N games" and the lesson's ECO name, labelled "from game data" (principle 1, 5) | Must-have |
 | R9 | The position on the board shows a Wikibooks excerpt when a page exists, fetched live, with page title, link, history link and "CC BY-SA 4.0"; otherwise it says so, links the nearest explained position and shows a "from game data" line (§6) | Must-have |
 | R10 | The review log is append-only and versioned (`{ v, ts, cardKey, move, grade, assisted, flags, source }`); card state is rebuilt by replaying it, and replaying always gives the same state (§10, §14) | Must-have |
@@ -65,6 +65,9 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | R17 | Nothing from Phase 3+: no priority score, compression, accuracy check, game import, "my move" setting, similarity | Must-have |
 | R18 | After a miss, you can say it was a slip (misclick or lapse of attention) before the answer is shown, and try once more (Q1) | Must-have |
 | R19 | The soft-fail check has an evaluation for the move played even outside the bundle (Q3) | Must-have |
+| R20 | Lines stop at a repertoire depth (default your 12th move, at most 15) and where your move reaches an advantage (winning chance ≥ 60% from the position's evaluation); both are user settings (Q6) | Must-have |
+| R21 | Lessons end after a set number of your moves (default 6, user setting) or where the line stops; ECO names label lessons but do not end them (Q5) | Must-have |
+| R22 | You can build your lines step by step: walk the tree from the start, see each move's game statistics and evaluation, choose your move, and see where the line stops (depth or advantage) (Q7) | Must-have |
 
 ## Shapes
 
@@ -110,17 +113,17 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | **C1** | **Opening data** (`core` `opening-data.ts`): the `OpeningData` type (positions with games and evaluation, moves with SAN, target and counts) and win-probability helpers (Lichess formula); `apps/web` loads the bundle with `fetch` → `DecompressionStream('gzip')` → sql.js → `OpeningData` once per session | |
 | **C2** | **Reach** (`core` `reach.ts`): dynamic programming up to ply 30, your moves certain, opponent moves at `games / Σ games` (F2), summed over every path, edges back onto the current path ignored; opponent replies only where Σ ≥ `minGames` | |
 | **C3** | **Practical move** (`core` `practical.ts`): most-played in-band move among moves whose resulting position is within 4 points of win probability of the best known; returns the data for the reason ("played in 41% at 800–999, engine +0.2") | |
-| **C4** | **Repertoire** (`core` `repertoire.ts`): from picked ECO lines (your side's moves fixed up to the line's end), frozen accepted moves, hand edits and settings → cards (position key, accepted moves, reach, ECO name, lesson) and lessons split by the §5.3 rule; frozen moves win over C3 | |
+| **C4** | **Repertoire** (`core` `repertoire.ts`, `lessons.ts`): from picked ECO lines (your side's moves fixed up to the line's end), frozen accepted moves, hand edits and settings → cards (position key, accepted moves, reach, ECO name, where the line stops) and lessons; frozen moves win over C3. A line stops after your `depth`-th move, and no replies are followed after your move when the position's bundle evaluation gives you ≥ `advantageStop` win probability (R20). Lessons follow the most-reached line and end after `lessonLength` of your moves or where the line stops; named by the deepest ECO name on the lesson's line (R21) | |
 | **C5** | **Grading** (`core` `grading.ts`): per card in an item: accepted on the first try within 20 s → Good; after 20 s, or after an earlier miss in the same item, or after a slip at this card → Hard; miss → Again. A non-accepted move first offers "Slip — try again" or "Show my move" (once per card): after a slip the retry is graded (at most Hard; a second miss is Again) and the entry carries the `slip` flag; slips do not downgrade later cards. On reveal: sound move (within 4 points of win probability of the position's evaluation, via C13) → "OK — but your move here is X"; otherwise "Your move here is X". Retries of failed cards later in the session are not recorded. Thinking time comes in as input | |
 | **C6** | **Scheduler** (`core` `scheduler.ts`): ts-fsrs v6 with learning 1 min, 10 min, relearning 10 min, retention from settings; card state = replay of the review log (property test: same log, same state); due list at a given time | |
 | **C7** | **Session** (`core` `session.ts`): §5.3 items. A card is due when its recall probability is below the target retention. Due cards are grouped into lines from the start: an item is a repertoire line, auto-played up to its first due card and running to its deepest due card; cards on the way that are not due are graded only if you fail them. Items take at most `sessionSize` due positions, each counted once, in repertoire order (Phase 3 adds the priority score and compression). Then new lessons by reach within the daily limit (cards introduced today counted from the log); a lesson is an item whose new cards are introduced along the line. Learning-step cards that fall due during the session come back as one-card items | |
 | **C8** | **Storage** (`apps/web`, Dexie): stores `reviewLog` (append-only, `v: 1`), `repertoire` (picks, frozen and edited moves), `explanations` (cached excerpts), `settings`; export and import of one JSON file | |
 | **C9** | **Opening picker** (`apps/web`): search the 3,865 ECO names by name or code, choose White or Black, see card count and lessons before adding | |
 | **C10** | **Drill screen** (`apps/web`): chessground board; earlier moves auto-played; your move checked by C5; feedback (correct, soft fail, mistake) and the right move shown; failed cards come back later in the session without being recorded; reason panel for new items; due and new counts | |
-| **C11** | **Repertoire editor** (`apps/web`): at your positions, the moves from the bundle with "from game data" statistics and evaluations; change or add accepted moves | |
+| **C11** | **Line builder** (`core` `builder.ts` + `apps/web`): walk the tree from the start (or from a card); at your turn, the bundle's moves with share at 800–999, results, evaluation and win probability ("from game data"), your current move marked → choose it (`setAccepted`, source `edited`), also accept another, or remove one; at the opponent's turn, the replies with share and reach, those below the coverage goal greyed and not followed; markers where the line stops ("Advantage: you win about X% (from game data)", "Depth reached"); back one move. Replaces the per-position move editor (R1, R22) | |
 | **C12** | **Wikibooks** (W-B): `data/wikibooks/index.json` from a Node script using `positionKey()`; the app fetches the excerpt live (`prop=extracts`, `origin=*`, `Api-User-Agent`, one request at a time), caches it in `explanations`, shows title, page link, history link, "CC BY-SA 4.0"; skips stubs; with no page, names the nearest ancestor with a page and shows a "from game data" line | |
 | **C13** | **Evaluations** (`apps/web` `evals.ts`, behind a `core` interface): bundle first; then Lichess cloud evaluation (one request at a time, a full minute's wait after a 429); then Stockfish 19 lite single-threaded in a Web Worker, loaded only when needed, fixed depth; results cached in IndexedDB. Stockfish's licence and source link are shipped on an About page (§11) | |
-| **C14** | **App shell**: Tailwind, PWA (vite-plugin-pwa) caching the app, the bundle and the index for offline use (Stockfish cached at first use, not up front); settings screen (coverage goal, new cards a day, session size, retention) | |
+| **C14** | **App shell**: Tailwind, PWA (vite-plugin-pwa) caching the app, the bundle and the index for offline use (Stockfish cached at first use, not up front); settings screen (coverage goal, new cards a day, session size, retention, repertoire depth, lesson length, advantage stop) | |
 | **C15** | **Smoke test**: Playwright drives pick an opening → learn a lesson → review a card → export | |
 | **C16** | **Hosting** (Q2): GitHub Pages, deployed by a workflow on every push to `main` (`actions/deploy-pages`); Vite `base` set to the repository path; the founder turns on Pages (Settings → Pages → Source: GitHub Actions). Cloudflare Pages (§10) later | |
 
@@ -135,7 +138,7 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | R4 | A move you have already learned never changes unless you change it, even when the bundle or settings change | Must-have | ✅ |
 | R5 | Grading follows §5.1: Good / Hard / Again by the grade table, the 20 s threshold, soft fail "OK — but your move here is X" for sound moves, only unassisted moves count, retries in the same session are not recorded | Must-have | ✅ |
 | R6 | Scheduling with FSRS (ts-fsrs v6): learning steps 1 min, 10 min; relearning 10 min; target retention 0.9 (user setting); default parameters (§5.2) | Must-have | ✅ |
-| R7 | New material is ordered by reach probability (D8), grouped into lessons that end by the §5.3 rule, at most 10 new cards a day (user setting); a session holds at most 10 due positions (user setting) | Must-have | ✅ |
+| R7 | New material is ordered by reach probability (D8), grouped into lessons that end by the §5.3 rule (see R21), at most 10 new cards a day (user setting); a session holds at most 10 due positions (user setting) | Must-have | ✅ |
 | R8 | Every new item shows why it was chosen: its reach as "about 1 in N games" and the lesson's ECO name, labelled "from game data" (principle 1, 5) | Must-have | ✅ |
 | R9 | The position on the board shows a Wikibooks excerpt when a page exists, fetched live, with page title, link, history link and "CC BY-SA 4.0"; otherwise it says so, links the nearest explained position and shows a "from game data" line (§6) | Must-have | ✅ |
 | R10 | The review log is append-only and versioned (`{ v, ts, cardKey, move, grade, assisted, flags, source }`); card state is rebuilt by replaying it, and replaying always gives the same state (§10, §14) | Must-have | ✅ |
@@ -148,6 +151,9 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | R17 | Nothing from Phase 3+: no priority score, compression, accuracy check, game import, "my move" setting, similarity | Must-have | ✅ |
 | R18 | After a miss, you can say it was a slip (misclick or lapse of attention) before the answer is shown, and try once more (Q1) | Must-have | ✅ |
 | R19 | The soft-fail check has an evaluation for the move played even outside the bundle (Q3) | Must-have | ✅ |
+| R20 | Lines stop at a repertoire depth (default your 12th move, at most 15) and where your move reaches an advantage (winning chance ≥ 60% from the position's evaluation); both are user settings (Q6) | Must-have | ✅ |
+| R21 | Lessons end after a set number of your moves (default 6, user setting) or where the line stops; ECO names label lessons but do not end them (Q5) | Must-have | ✅ |
+| R22 | You can build your lines step by step: walk the tree from the start, see each move's game statistics and evaluation, choose your move, and see where the line stops (depth or advantage) (Q7) | Must-have | ✅ |
 
 All requirements pass; no part is flagged.
 
@@ -159,6 +165,9 @@ All requirements pass; no part is flagged.
 | Q2 | Where Milestone 0 runs for daily use | **GitHub Pages for now**; Cloudflare Pages (§10) later. `DIRECTIVES.md` §10 notes it |
 | Q3 | Where evaluations come from when the bundle has none for the move played | **Bundle, then Lichess cloud evaluation, then Stockfish WASM** in the browser (§9 order), all in Phase 2 |
 | Q4 | Session items before Phase 3 | **§5.3 items now**; Phase 3 adds the priority score, compression and the accuracy check |
+| Q5 | Where a lesson ends (after Task 5 showed 62–78% one-card lessons under "stop at the first named position") | **By length**: a lesson holds up to `lessonLength` of your moves (default 6, user setting) and ends earlier only where the line stops; ECO names label lessons. `DIRECTIVES.md` §5.3 updated (1.3) |
+| Q6 | How deep lines go | **Repertoire depth** setting (default your 12th move, at most 15) and an **advantage stop**: after your move, a position where you win ≥ 60% (Lichess formula) follows no replies. `DIRECTIVES.md` §4.2 updated (1.3) |
+| Q7 | Chessbook-style building | **Step-by-step line builder in Phase 2** (C11), replacing the per-position move editor. `DIRECTIVES.md` §4.2, §12 updated (1.3) |
 
 ## Decisions taken from the directives or the data (not asked)
 
@@ -168,7 +177,7 @@ All requirements pass; no part is flagged.
 | The Practical rule fills your moves; the "my move" setting with its other three rules comes in Phase 6 | §8 (Practical is the default), §13 Phase 6 |
 | Your side's moves on a picked ECO line are fixed up to the line's end; opponent deviations above the coverage goal, and positions past the line's end, take Practical moves | D4, §4.1 ("they name things; they do not choose your moves"), §4.2 |
 | A new card is introduced by showing its move (assisted, not graded); its first graded review is the first unassisted try, later in the same session | §5.1 "only unassisted moves count" |
-| Coverage goal default 1 in 100, `minGames` 50, new cards 10 a day, session size 10, retention 0.9 | §4.4, §5.2, §5.3 defaults |
+| Coverage goal default 1 in 100, `minGames` 50, new cards 10 a day, session size 10, retention 0.9; repertoire depth 12, lesson length 6, advantage stop 60% | §4.2, §4.4, §5.2, §5.3 defaults (depth and advantage from Q6) |
 | Backup: export and import of one JSON file (review log, repertoire, settings) | §10 Backup |
 | Win probability uses Lichess's formula: 50 + 50 × (2 / (1 + e^(−0.00368208 × cp)) − 1); mate scores count as 100 or 0 | §5.1 "Lichess's win-probability formula" |
 
@@ -181,7 +190,7 @@ All requirements pass; no part is flagged.
 | P1 | Home | Today: due count, new cards left today, start a session; links to the other places |
 | P2 | Opening picker | Search ECO names, choose a side, preview, add |
 | P3 | Repertoire | Your cards per side with reach and the reason for each move |
-| P3.1 | Move editor | Subplace of P3: the moves from the bundle at one of your positions; change or add accepted moves |
+| P3.1 | Line builder | Subplace of P3: walk the tree from the start or from a card; choose your move at each of your positions from the game statistics; see where the line stops |
 | P4 | Drill | Board, prompt, feedback, reason panel, Wikibooks panel |
 | P5 | Session summary | What was reviewed and learned; back to Home |
 | P6 | Settings | Coverage goal, new cards a day, session size, retention |
@@ -206,8 +215,9 @@ All requirements pass; no part is flagged.
 | U9 | P2 | picker | "Add to my repertoire" | click | → N16, → P3 | — |
 | U10 | P3 | repertoire | card list per side: position, accepted move, ECO name, reach "about 1 in N games", reason | render | — | — |
 | U11 | P3 | repertoire | card row | click | → P3.1 | — |
-| U12 | P3.1 | move editor | board and the moves from the bundle: share at 800–999, results, evaluation ("from game data") | render | — | — |
-| U13 | P3.1 | move editor | set / add / remove accepted move | click | → N17 | — |
+| U12 | P3.1 | line builder | board, the line so far, and the moves here: at your turn share at 800–999, results, evaluation, win probability, your current move marked; at the opponent's turn share and reach, below-goal replies greyed ("from game data") | render | — | — |
+| U13 | P3.1 | line builder | "Make this my move" / "Also accept" / "Remove" at your turn; click a reply to follow it; "Back" | click | → N17, → N21 | — |
+| U27 | P3.1 | line builder | stop marker: "Advantage: you win about X% (from game data)" / "Depth reached" / "No reply above your goal" | render | — | — |
 | U14 | P4 | drill | board (chessground), earlier moves auto-played | render, move | → N9 | — |
 | U15 | P4 | drill | prompt: "Your move" and the line's ECO name | render | — | — |
 | U16 | P4 | drill | "Slip — try again" / "Show my move" | click | → N9 | — |
@@ -216,7 +226,7 @@ All requirements pass; no part is flagged.
 | U19 | P4 | drill | Wikibooks panel: excerpt, page title, page link, history link, "CC BY-SA 4.0"; or "No explanation here", nearest explained position, "from game data" line | render | — | — |
 | U20 | P4 | drill | progress: cards left in this session | render | — | — |
 | U21 | P5 | summary | reviewed, learned, failed; "Back home" | render, click | → P1 | — |
-| U22 | P6 | settings | coverage goal N, new cards a day, session size, retention | type | → N15 | — |
+| U22 | P6 | settings | coverage goal N, new cards a day, session size, retention, repertoire depth, lesson length, advantage stop | type | → N15 | — |
 | U23 | P7 | backup | "Export" | click | → N13 | — |
 | U24 | P7 | backup | "Import" (choose file) | click | → P8 | — |
 | U25 | P8 | import modal | "Replace my data" / "Cancel" | click | → N14, → P7 | — |
@@ -237,7 +247,7 @@ All requirements pass; no part is flagged.
 | N9 | P4 | web `drill.ts` | drill controller: auto-play, start timer (clock in), on move → N6, → N10, → S3, retry queue → S8 | call | → N6, N10, N12, N18, N11, S3, S8 | → U14, U15, U16, U17 |
 | N10 | P11 | web `evals.ts` | `evaluate(key)`: S1 → Lichess cloud → Stockfish worker; memory cache | call | — | → N9 |
 | N11 | P11 | web `wikibooks.ts` | `explanationFor(key)`: S7 lookup (nearest ancestor with a page) → MediaWiki `extracts` → S4 | call | → S4 | → U19 |
-| N12 | — | core `reasons.ts` | `reasonFor(card)` / `gameDataLine(key)`: "about 1 in N games", next move shares, labelled "from game data" | call | — | → U10, U12, U18, U19 |
+| N12 | — | core `reasons.ts` | `reasonFor(card)` / `gameDataLine(key)`: "about 1 in N games", next move shares, labelled "from game data" | call | — | → U10, U18, U19 |
 | N13 | P7 | web `backup.ts` | `exportAll()` → one JSON file (log, repertoire, settings, `v`) | call | → Downloads | — |
 | N14 | P8 | web `backup.ts` | `importAll(file)`: check `v`, replace S2, S3, S5 | call | → S2, S3, S5 | — |
 | N15 | P6 | web `settings.ts` | `saveSettings()` | call | → S5 | — |
@@ -246,6 +256,7 @@ All requirements pass; no part is flagged.
 | N18 | P4 | web `repertoire-store.ts` | `freeze(key, moves)` when a card is introduced (source `introduced`) | call | → S2 | — |
 | N19 | P10 | web PWA | service worker: caches app, bundle, index; Stockfish at first use | observe | — | — |
 | N20 | — | GitHub Actions | `deploy-pages.yml`: build `apps/web` on push to `main`, publish to GitHub Pages | trigger | — | — |
+| N21 | — | core `builder.ts` | `positionView(data, rep, side, key, settings)` → the moves here with stats, which one is yours, which replies are in the tree, and where the line stops | call | — | → U12, U27 |
 
 ### Data stores
 
@@ -255,7 +266,7 @@ All requirements pass; no part is flagged.
 | S2 | P10 | `repertoire` (IndexedDB) | Picks `{side, eco, name, pgn}`; accepted moves per position `{key, moves, source: introduced \| edited, ts}` |
 | S3 | P10 | `reviewLog` (IndexedDB) | Append-only entries `{ v: 1, ts, cardKey, move, grade, assisted, flags, source: "drill" }`; flags include `slip`, `introduced` |
 | S4 | P10 | `explanations` (IndexedDB) | Excerpts by page title with `lastrevid` and fetch time |
-| S5 | P10 | `settings` (IndexedDB) | Coverage goal, new cards a day, session size, retention |
+| S5 | P10 | `settings` (IndexedDB) | Coverage goal, new cards a day, session size, retention, repertoire depth, lesson length, advantage stop |
 | S6 | — | repertoire view (memory) | Output of N5: cards and lessons; rebuilt when S1, S2 or S5 change |
 | S7 | P10 | `wikibooks-index.json` (shipped) | Page title, position key, wikitext length, from the script |
 | S8 | P4 | session (memory) | Items, current position in the item, misses in this item, cards to retry |
@@ -281,9 +292,10 @@ end
 subgraph P3["P3: Repertoire"]
   U10["U10: card list"]
   U11["U11: card row"]
-  subgraph P3_1["P3.1: Move editor"]
-    U12["U12: bundle moves"]
-    U13["U13: set accepted"]
+  subgraph P3_1["P3.1: Line builder"]
+    U12["U12: moves here"]
+    U13["U13: choose / follow / back"]
+    U27["U27: stop marker"]
     N17["N17: setAccepted"]
   end
 end
@@ -327,6 +339,7 @@ subgraph core["core (pure)"]
   N7["N7: replay (FSRS)"]
   N8["N8: buildSession"]
   N12["N12: reasonFor / gameDataLine"]
+  N21["N21: positionView"]
   S6["S6: repertoire view"]
 end
 subgraph P10["P10: Browser storage"]
@@ -354,6 +367,9 @@ U9 --> N16 --> S2
 U9 --> P3
 U11 --> P3_1
 U13 --> N17 --> S2
+U13 --> N21
+N21 -.-> U12 & U27
+S6 -.-> N21
 U14 --> N9
 U16 --> N9
 N9 --> N6
@@ -386,7 +402,7 @@ N7 -.-> N8
 N7 -.-> U1
 N8 -.-> S8
 S8 -.-> U20
-N12 -.-> U10 & U12 & U18 & U19
+N12 -.-> U10 & U18 & U19
 N11 --> S4
 S4 -.-> N11
 S7 -.-> N11
@@ -396,8 +412,8 @@ N1 -.-> U4
 classDef ui fill:#ffb6c1,stroke:#d87093,color:#000
 classDef nonui fill:#d3d3d3,stroke:#808080,color:#000
 classDef store fill:#e6e6fa,stroke:#9370db,color:#000
-class U1,U2,U3,U4,U5,U6,U7,U8,U9,U10,U11,U12,U13,U14,U15,U16,U17,U18,U19,U20,U21,U22,U23,U24,U25,U26 ui
-class N1,N2,N3,N4,N5,N6,N7,N8,N9,N10,N11,N12,N13,N14,N15,N16,N17,N18,N19 nonui
+class U1,U2,U3,U4,U5,U6,U7,U8,U9,U10,U11,U12,U13,U14,U15,U16,U17,U18,U19,U20,U21,U22,U23,U24,U25,U26,U27 ui
+class N1,N2,N3,N4,N5,N6,N7,N8,N9,N10,N11,N12,N13,N14,N15,N16,N17,N18,N19,N21 nonui
 class S1,S2,S3,S4,S5,S6,S7,S8 store
 ```
 
@@ -415,10 +431,10 @@ Each slice ends in something the founder can open and try; each is one or more s
 | # | Slice | Parts | Affordances | Demo |
 |---|-------|-------|-------------|------|
 | V1 | Live app with the bundle and ECO search | C1, C9 (search), C14 (shell), C16 | U3–U6, N1, N2, N20, S1 | Open the GitHub Pages URL, see the data line, search "Sicilian" and see the line on a board |
-| V2 | Repertoire from a pick | C2, C3, C4, C8 (repertoire) | U7–U11, N3–N5, N12 (reasons), N16, S2, S6 | Add "Sicilian Defense" as Black: about 59 cards in lessons, each with "about 1 in N games" and the Practical reason |
+| V2 | Repertoire from a pick | C2, C3, C4, C8 (repertoire) | U7–U11, N3–N5, N12 (reasons), N16, S2, S6 | Add "Sicilian Defense" as Black: the card count from core (depth 12, advantage 60%, 1 in 100) in lessons, each with "about 1 in N games" and the Practical reason |
 | V3 | Learn a lesson | C5 (basic), C7 (new lessons), C10, C8 (log) | U2, U14, U15, U17, U18, U20, U21, N6, N8, N9, N18, S3, S8 | Start a session, see each new move with its reason, play it back, finish the lesson; the log holds the entries |
 | V4 | Reviews on schedule | C6, C7 (§5.3 items), C15 | U1, N7, N8 (due items, limits) | Move the clock forward (development clock): due cards come back as lines from the start; the smoke test runs green |
 | V5 | Full grading | C5, C13 | U16, U17 (soft fail), N10 | Play a sound move that is not yours: "OK — but your move here is X"; press "Slip — try again" and get Hard |
 | V6 | Wikibooks excerpts | C12 | U19, N11, S4, S7 | Drilling 1…c5 shows the Sicilian excerpt with its credit; a position with no page shows the nearest one and a "from game data" line |
-| V7 | Edit your moves | C11 | U12, U13, N17 | Change 2.Nf3 to 2.c3 in the move editor; the repertoire below it changes and learned moves stay as they were |
-| V8 | Settings, backup, offline → Milestone 0 | C8 (backup), C14 (settings, PWA), About | U22–U26, N13–N15, N19 | Export, clear the browser, import: everything is back; drill with the network off; the About page credits every source |
+| V7 | Build your lines | C11 | U12, U13, U27, N17, N21 | From the start, walk 1.e4 c5, choose 2.c3 instead of 2.Nf3, follow replies until "Advantage" or "Depth reached"; the repertoire below changes and learned moves elsewhere stay as they were |
+| V8 | Settings, backup, offline → Milestone 0 | C8 (backup), C14 (settings, PWA), About | U22–U26, N13–N15, N19 | Raise the lesson length or lower the advantage stop and see the lessons change; export, clear the browser, import: everything is back; drill with the network off; the About page credits every source |

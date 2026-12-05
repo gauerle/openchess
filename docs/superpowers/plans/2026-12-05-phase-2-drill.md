@@ -8,11 +8,13 @@
 
 **Tech Stack:** TypeScript (strict), Vitest, fast-check, chessops, ts-fsrs 6, React 19, Vite 8, Tailwind 4, chessground 9, sql.js 1.17, Dexie 4, vite-plugin-pwa 2, stockfish 19 (lite single-threaded), Playwright 1.65.
 
-**Spec:** `docs/shaping/phase-2.md` (selected shape C + W-B, breadboard, slices V1–V8) and `DIRECTIVES.md` §4, §5.1–5.3, §6, §8, §10, §11, §12.
+**Spec:** `docs/shaping/phase-2.md` (selected shape C + W-B, breadboard, slices V1–V8, founder choices Q1–Q7) and `DIRECTIVES.md` 1.3 §4, §5.1–5.3, §6, §8, §10, §11, §12.
+
+**Revised 2026-12-05 after Task 5** (founder choices Q5–Q7): new Tasks 5A (repertoire depth and advantage stop) and 5B (lessons by length); Task 15 becomes the step-by-step line builder; Tasks 11 and 16 carry the three new settings.
 
 ## Global Constraints
 
-- Defaults: coverage goal 1 in **100**; `minGames` **50** (constant, not a setting); new cards **10** a day; session size **10** due positions; retention **0.9**; ply cap **30**; lesson cap **6** of your moves; Hard threshold **20 s** (≤ 20 s is fast).
+- Defaults: coverage goal 1 in **100**; `minGames` **50** (constant, not a setting); new cards **10** a day; session size **10** due positions; retention **0.9**; ply cap **30**; repertoire depth **12** of your moves (setting, 1–15); lesson length **6** of your moves (setting, 1–12); advantage stop **60%** win probability for you (setting, 55–90; core treats a value above 100 as off); Hard threshold **20 s** (≤ 20 s is fast).
 - FSRS: ts-fsrs `generatorParameters({ request_retention, learning_steps: ['1m', '10m'], relearning_steps: ['10m'], enable_fuzz: false, enable_short_term: true })`, default weights.
 - Win probability (Lichess): `50 + 50 × (2 / (1 + e^(−0.00368208 × cp)) − 1)` with `cp` clamped to [−1000, 1000]; mate for the side → 100, against → 0. "Sound" = win probability ≥ best − 4.
 - Review log entry: `{ v: 1, ts, cardKey, move, grade, assisted, flags, source: 'drill' }`; `grade` is `'again' | 'hard' | 'good' | null` (`null` only for introductions); flags used: `introduced`, `slip`. Append-only.
@@ -29,7 +31,10 @@
 - **Two picks disagree** at one of your positions: the earlier pick wins; the picker preview names the conflict.
 - **Several accepted moves:** all count as correct when drilling; only the first is followed to build the repertoire.
 - **Reach and cycles:** reach is summed layer by layer (ply by ply); a move into a position first reached at an earlier ply is ignored. This removes every cycle; a transposition of a different length keeps only its shortest paths (rare in openings).
-- **Lesson ends** after your move when that position, or the opponent reply that follows on the line, is the end of an ECO line (has a name), or when no reply is above the goal, or at 6 of your moves.
+- **Lesson ends** (Q5) after `lessonLength` of your moves, or where the line stops (no reply above the goal, depth, advantage). ECO names don't end lessons; a lesson is named by the deepest ECO name on its line.
+- **Lesson order:** reach descending, then id, except that a lesson never comes before the lesson holding the card its line grows from (so a lesson never waits behind one listed after it).
+- **Advantage stop** (Q6) reads the bundle evaluation of the position after your move (core sees only the bundle; cloud and Stockfish are for grading). No evaluation → the line goes on. The card whose move stops the line is still a card.
+- **Line builder** (Q7): replies below the coverage goal are shown greyed and can't be followed (a move chosen there would make no card). Choosing a move there is the same as editing: source `edited`, and a learned card keeps its key and history.
 - **Lessons wait** while their line has a card of yours not yet introduced; lessons don't split unless the daily limit is smaller than the lesson.
 - **A new lesson** is shown move by move (assisted, logged with grade `null` and flag `introduced`), then quizzed unassisted after all of the session's lessons have been shown; that quiz is each card's first graded review.
 - **Session order:** due reviews (in repertoire order), lesson introductions, lesson quizzes, then retries of cards failed this session (not recorded), then learning-step cards that have fallen due.
@@ -51,6 +56,7 @@ packages/core/src/
   practical.ts        practicalMove()
   repertoire.ts       buildRepertoire(): reach + cards
   lessons.ts          splitLessons()
+  builder.ts          positionView() for the line builder
   reasons.ts          aboutOneIn(), formatEval(), reasonText(), gameDataLine()
   scheduler.ts        LogEntry, applyEntry(), replay(), isDue(), recall()
   grading.ts          gradeCorrect(), isSound()
@@ -67,7 +73,7 @@ apps/web/
   src/main.tsx, App.tsx, routes.ts, clock.ts
   src/data/bundle.ts, db.ts, repertoire-store.ts, settings.ts, backup.ts
   src/services/wikibooks.ts, evals.ts, stockfish.ts
-  src/ui/Board.tsx, Home.tsx, Openings.tsx, Repertoire.tsx, MoveEditor.tsx,
+  src/ui/Board.tsx, Home.tsx, Openings.tsx, Repertoire.tsx, LineBuilder.tsx,
          Drill.tsx, Summary.tsx, Settings.tsx, Backup.tsx, About.tsx, WikibooksPanel.tsx
   src/*.test.ts       Vitest for the pure web helpers
   e2e/drill.spec.ts
@@ -216,6 +222,56 @@ test('side branches become their own lessons, ordered by reach', ...);
 ```
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
 - [ ] **Step 5: Commit** `feat(core): lessons by the §5.3 end rule`
+
+Done in `31b1023`. Its end rule (stop at the first named position) gave 62–78% one-card lessons on the real bundle; the founder replaced it (Q5), see Task 5B.
+
+### Task 5A: Repertoire depth and advantage stop
+
+**Files:** Modify `packages/core/src/repertoire.ts`, `test/repertoire.test.ts`, `test/repertoire.property.test.ts`.
+
+**Interfaces — Produces** (changes to Task 4):
+```ts
+export interface RepertoireSettings { coverage: number; minGames: number; depth: number; advantageStop: number } // depth: your moves (1–15); advantageStop: win % for you (> 100 = off)
+// Card gains: stop?: 'depth' | 'advantage' — set when no replies are followed after this card's move for that reason ('advantage' wins when both apply).
+```
+Rule: a card at ply p is your move number ⌊p/2⌋ + 1; after your `depth`-th move, no replies are followed. After your move into position T, if T's evaluation (bundle, else `terminalEvaluation`) gives `winPercent(e, side) ≥ advantageStop`, no replies are followed from T. T stays in `sides[side].reach`. Everything else is as in Task 4.
+
+- [ ] **Step 1: Failing tests** (fixtures; existing tests pass `depth: 15, advantageStop: 101` and keep their numbers)
+```ts
+test('depth 1 gives only your first move', ...);           // White pick 1.e4 → one card (the start), stop 'depth'; Black pick 1.e4 c5, depth 1 → one card (after 1.e4)
+test('depth 2 gives two of your moves', ...);              // cards at ply 0 and 2 only
+test('a line stops after a move that reaches the advantage', ...); // 1.e4 e5 2.Nf3 target cp 200, advantageStop 60 → card after 1.e4 e5 has stop 'advantage', no cards below it
+test('the advantage is measured for your side', ...);      // same position, Black repertoire: cp 200 is 25% for Black → the line goes on
+test('a position with no evaluation never stops a line', ...);
+test('real bundle at the defaults', ...);                  // depth 12, advantageStop 60, coverage 100: record card counts for White 1.e4, White 1.d4, Black 1.e4 c5, and how many cards have each stop
+```
+Property test: the completeness and exclusion checks skip moves that the stop rules don't follow; add: no card's move number exceeds `depth`, and no tree position has a parent edge out of a position after a card with `stop`.
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well), typecheck.
+- [ ] **Step 5: Commit** `feat(core): repertoire depth and advantage stop (§4.2)`
+
+### Task 5B: Lessons by length
+
+**Files:** Modify `packages/core/src/lessons.ts`, `src/eco/graph.ts`, `src/repertoire.ts` (use the shared name helper), `src/index.ts`, `test/lessons.test.ts`.
+
+**Interfaces — Produces** (replaces Task 5's):
+```ts
+export function ecoNameAt(eco: EcoGraph): (key: PositionKey) => string | undefined; // the name of the ECO line ending exactly at key; '' counts as no name
+export function splitLessons(rep: Repertoire, nameAt: (key: PositionKey) => string | undefined, lessonLength: number): Lesson[];
+```
+A lesson starts as in Task 5 and follows, from each card, the child card with the most reach (ties: smaller reply uci). It ends after `lessonLength` cards or when no child card follows. `name` = the deepest name among the lesson's card positions and the positions after their moves, else the first card's `name` (`''` → the UI shows "Starting position"). Order: reach descending, then id; then move any lesson that would come before the lesson holding its first card's parent card to just after it. `repertoire.ts` uses `ecoNameAt` for card names. From the Task 5 review: remove the `compare(c.key, b.key)` fallback (it can't decide), and the `console.info` in the measurement test.
+
+- [ ] **Step 1: Failing tests** (stub `nameAt`)
+```ts
+test('a named position does not end a lesson', ...);       // 4-card line with a name after card 2 → one lesson of 4, named by the deepest name
+test('a lesson stops at lessonLength', ...);               // 9-card line, length 6 → 6 and 3; length 4 → 4, 4, 1
+test('a lesson stops where the line stops', ...);          // card with stop 'advantage' ends the lesson
+test('equal followers: the smaller reply uci is followed', ...);
+test('a lesson never comes before the lesson it grows from', ...); // child lesson with higher reach than its parent lesson → listed after it
+test('real bundle at the defaults', ...);                  // record lesson counts and sizes for the three picks of Task 5A
+```
+Property (real bundle, 20 runs, lessonLength in [1, 12]): every card in exactly one lesson; 1 ≤ size ≤ lessonLength; each next card is the previous card's most-reached child; a lesson shorter than `lessonLength` ends at a card with no child card; order rule holds.
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well), typecheck.
+- [ ] **Step 5: Commit** `feat(core): lessons by length (§5.3, DIRECTIVES 1.3)`
 
 ### Task 6: Reasons and game-data lines
 
@@ -371,16 +427,16 @@ The bundle and ECO TSVs are imported with `?url` / `?raw` from the repository (`
 export const db: Dexie & { reviewLog: Table<LogEntry & { id?: number }, number>; picks: Table<Pick, number>;
   repertoire: Table<AcceptedEntry & { ts: number }, PositionKey>; explanations: Table<Explanation, string>; settings: Table<Settings & { id: 'settings' }, string> };
 // stores: reviewLog '++id, ts, cardKey'; picks '++id'; repertoire 'key'; explanations 'title'; settings 'id'
-export interface Settings { coverage: number; newPerDay: number; sessionSize: number; retention: number }
+export interface Settings { coverage: number; newPerDay: number; sessionSize: number; retention: number; depth: number; lessonLength: number; advantageStop: number }
 export interface Explanation { title: string; url: string; historyUrl: string; excerpt: string; lastrevid: number; fetched: number } // filled in Task 14
-export const defaultSettings: Settings; // 100, 10, 10, 0.9
+export const defaultSettings: Settings; // 100, 10, 10, 0.9, 12, 6, 60
 export async function addPick(p: Omit<Pick, 'id'>): Promise<number>;
 export async function setAccepted(key: PositionKey, moves: string[], source: 'introduced' | 'edited', ts: number): Promise<void>;
 export function useRepertoire(): { data: OpeningData; rep: Repertoire; lessons: Lesson[]; picks: Pick[] } | undefined; // rebuilt when picks, repertoire or settings change (Dexie liveQuery)
 ```
 Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" (the candidate's cards = card keys in the preview that are not in the current repertoire, not counted by `pickId`) and any conflict of the candidate pick (`Conflict`: "You already play {san} here ({pick name})" with `kept.pickId`, or with the learned move when `kept` is `'accepted'`; `{san}` is the card's `reason.san`); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with name (`''` shows "Starting position"), accepted SAN, `aboutOneIn(reach)` and `reasonText`.
 
-- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → 48 cards (core's count at 1 in 100; record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
+- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count Task 5A recorded at the defaults (record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
 - [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
 
 ### Task 12 (V3 + V4): Drill, reviews and the smoke test
@@ -435,15 +491,27 @@ Script: list titles with `generator=allpages&gapprefix=Chess_Opening_Theory/&gap
 - [ ] **Step 5:** Panel: excerpt + credit line (title, page link, history link `…&action=history`, "CC BY-SA 4.0"); not exact or no page → "No explanation for this position. Nearest: {title}" plus `gameDataLine` (from game data). Check 1…c5 in the Browser pane.
 - [ ] **Step 6: Commit** `feat: Wikibooks excerpts with credit (index of 2,670 pages)`
 
-### Task 15 (V7): Edit your moves
+### Task 15 (V7): Build your lines
 
-**Files:** Create `src/ui/MoveEditor.tsx`; modify `src/ui/Repertoire.tsx`; add a smoke-test step.
+**Files:** Create `packages/core/src/builder.ts`, `packages/core/test/builder.test.ts`, `apps/web/src/ui/LineBuilder.tsx`; modify `src/index.ts`, `src/routes.ts` (`#/build`), `src/ui/Repertoire.tsx`, `src/ui/Home.tsx` (nav link "Build"); add a smoke-test step.
 
-Move editor: board at the position; the bundle's moves with share at your level, results (W/D/B %) and `formatEval` of the target, labelled "(from game data)"; "Make this my move" → `setAccepted(key, [uci], 'edited')`; "Also accept" adds a move; "Remove" (not the last one). Review Focus 5: extend the smoke test — after learning, change the first card's move, then drill: the card keeps its key (same review history) and accepts only the new move.
+**Interfaces — Produces:**
+```ts
+export interface ViewMove { uci: string; san: string; to: PositionKey; games: number; share: number; white: number; draws: number; black: number;
+  evaluation?: Evaluation; win?: number;   // your win % after the move, when evaluated
+  mine: boolean;                            // your turn: among the card's accepted moves
+  inTree: boolean; reach?: number }         // opponent's turn: the target is in sides[side].reach, with its reach
+export interface PositionView { key: PositionKey; side: Side; turn: 'yours' | 'theirs'; moves: ViewMove[]; card?: Card;
+  win?: number;                             // your win % here, when evaluated
+  stop?: 'advantage' | 'depth' | 'goal' }   // why no move continues from here: the stop of the card whose move led here, else 'goal' when no reply is in the tree
+export function positionView(data: OpeningData, rep: Repertoire, side: Side, key: PositionKey): PositionView; // moves: games desc, then uci
+```
+Line builder (`#/build`, opened from the nav at the start for a chosen side, or from a repertoire card row at that card's `path`): board; the line so far as SAN with "Back"; at your turn the moves with share, results (W/D/B %), `formatEval` and win % (from game data), your move marked; "Make this my move" → `setAccepted(key, [uci], 'edited')`, "Also accept", "Remove" (not the last one); choosing a move plays it. At the opponent's turn the replies with share and `aboutOneIn(reach)`; below-goal replies greyed and not clickable. `stop` shows "Advantage: you win about {win}% (from game data)", "Depth reached (move {n})" or "No reply above your goal". The view rebuilds from `useRepertoire` after each change. Review Focus 5: extend the smoke test — after learning, change the first card's move in the builder, then drill: the card keeps its key (same review history) and accepts only the new move.
 
-- [ ] **Step 1:** Extend `e2e/drill.spec.ts` → FAIL; implement → PASS.
-- [ ] **Step 2:** Browser pane: change a White move and see the cards below it change while learned cards elsewhere stay.
-- [ ] **Step 3: Commit** `feat(web): edit accepted moves`
+- [ ] **Step 1: Failing tests** (core, fixtures): moves ordered and `mine` set at your turn; `inTree` and `reach` at the opponent's turn follow the coverage goal; `stop` is `'advantage'`, `'depth'` or `'goal'` in the three cases; `win` is from your side (Black sees 25% where White sees 75%).
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS; extend `e2e/drill.spec.ts` → FAIL; implement the screen → PASS.
+- [ ] **Step 5:** Browser pane: as White, walk 1.e4 c5, choose 2.c3 instead of 2.Nf3, follow replies to a stop marker; the repertoire below changes and learned cards elsewhere stay.
+- [ ] **Step 6: Commit** `feat: step-by-step line builder`
 
 ### Task 16 (V8): Settings, backup, offline, About → Milestone 0
 
@@ -456,7 +524,7 @@ export function parseBackup(text: string): Result<Backup, string>; // rejects ot
 export async function exportAll(): Promise<Blob>;
 export async function importAll(b: Backup): Promise<void>;          // one Dexie transaction: clear and fill reviewLog, picks, repertoire, settings
 ```
-PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
+PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97), repertoire depth (1–15), lesson length (1–12), advantage stop (55–90%). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
 
 - [ ] **Step 1: Failing tests:** `parseBackup` round-trips an export; rejects `{"format":"other"}`, `v: 2`, `"not json"`, a log entry without `cardKey` — and (Review Focus 3) a failed import leaves the tables as they were (unit test with `fake-indexeddb`).
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
