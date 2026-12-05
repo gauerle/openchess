@@ -1,0 +1,7 @@
+# Build parameters for the first small bundle (docs/shaping/phase-1.md).
+month = "2025-09"
+rating_band = [800, 1000]   # low inclusive, high exclusive; a move counts by its mover's rating
+time_control = "rapid"      # Lichess categories from base + 40 x increment
+sample_games = 0            # 0 = every matching game in the month
+plies_past_eco = 8
+max_bundle_bytes = 5000000

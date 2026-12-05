@@ -2,6 +2,17 @@
 
 # Upper bounds (exclusive) of each category, in estimated seconds.
 LIMITS = (("ultrabullet", 30), ("bullet", 180), ("blitz", 480), ("rapid", 1500))
+CATEGORIES = ("ultrabullet", "bullet", "blitz", "rapid", "classical")
+
+
+def seconds_range(category: str) -> tuple[int, int | None]:
+    """[low, high) estimated seconds of a category; high is None for classical."""
+    low = 0
+    for name, limit in LIMITS:
+        if name == category:
+            return low, limit
+        low = limit
+    return low, None
 
 
 def estimated_seconds(tc: str) -> int | None:
