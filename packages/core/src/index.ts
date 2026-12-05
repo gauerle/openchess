@@ -30,3 +30,4 @@ export {
   type RepertoireSettings,
   type SideTree,
 } from './repertoire';
+export { LESSON_CAP, splitLessons, type Lesson } from './lessons';

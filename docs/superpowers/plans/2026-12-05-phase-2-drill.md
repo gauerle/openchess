@@ -202,7 +202,7 @@ Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle,
 
 **Interfaces — Produces:**
 ```ts
-export interface Lesson { id: string; side: Side; name: string; cards: PositionKey[]; reach: number }
+export interface Lesson { id: string; side: Side; name: string; cards: PositionKey[]; reach: number } // cards in line order; reach = the first card's reach
 export function splitLessons(rep: Repertoire, nameAt: (key: PositionKey) => string | undefined): Lesson[]; // ordered by reach desc, then id
 ```
 A lesson starts at a card with no lesson whose nearest card ancestor on `path` already has one (or the first card), and follows, from each card, the child card with the most reach. It ends after card *c* when the position after *c*'s move or the next position on the line has a name, when no reply is above the goal, or at 6 cards. `id` = `${side}:${firstCardKey}`; `name` = the deepest name met in the lesson, else the first card's `name`. A card or lesson whose name is `''` (the start position) shows the fixed label "Starting position".
