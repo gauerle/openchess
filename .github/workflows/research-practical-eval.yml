@@ -1,0 +1,74 @@
+# Practical-evaluation spike analysis (docs/shaping/spike-practical-evaluation.md, PE-Q1 to PE-Q6).
+# Run it by hand: Actions -> "Research: practical evaluation" -> Run workflow, on the branch whose
+# "Build bundle" run left the game sample in the cache. It downloads nothing from Hugging Face: it reads
+# the cached sample (tools/pipeline/cache/games-*.parquet) and the committed bundle, writes report.md
+# and results.json (tables and numbers only), uploads them as an artifact and commits nothing.
+name: "Research: practical evaluation"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash  # explicit bash adds -o pipefail, so `analysis | tee` fails when the analysis does
+        working-directory: tools/pipeline
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Test the pipeline
+        run: pytest --ignore tests/test_built_bundle.py
+
+      - name: Restore the latest pipeline cache (read-only)
+        uses: actions/cache/restore@v6
+        with:
+          path: tools/pipeline/cache
+          key: pipeline-none
+          restore-keys: pipeline-
+
+      - name: Find the cached game sample
+        run: |
+          shopt -s nullglob
+          files=(cache/games-*.parquet)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No tools/pipeline/cache/games-*.parquet was restored. Run the 'Build bundle' workflow on this branch first, then run this one again."
+            exit 1
+          fi
+          if [ "${#files[@]}" -gt 1 ]; then
+            echo "::error::Several cached samples were restored (${files[*]}); the analysis needs exactly the one the bundle was built from."
+            exit 1
+          fi
+          ls -l "${files[0]}"
+          echo "GAMES=${files[0]}" >> "$GITHUB_ENV"
+
+      - name: Analyse
+        run: |
+          python -m research.practical_eval --games "$GAMES" \
+            --bundle ../../data/bundles/2025-09-800-rapid.sqlite.gz --out research-out | tee research-out.log
+
+      - name: Add the report to the run summary
+        run: cat research-out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: practical-eval
+          path: |
+            tools/pipeline/research-out/report.md
+            tools/pipeline/research-out/results.json
+            tools/pipeline/research-out.log
+          if-no-files-found: warn

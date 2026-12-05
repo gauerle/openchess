@@ -42,6 +42,19 @@ Parameters live in `pipeline.toml`. Locally you can run the same code on your ow
 | `bundle.py` | SQLite schema v1, deterministic gzip, at most 5 MB |
 | `build.py` | Runs the steps in order |
 
+## Research analyses (`research/`)
+
+One-off analyses over the same cached game sample, kept outside `opening_pipeline/` so they do not change the bundle's cache key. They import from `opening_pipeline` and write tables and numbers only.
+
+`research/practical_eval.py` answers PE-Q1 to PE-Q6 of `docs/shaping/spike-practical-evaluation.md`: evaluation coverage in analysed games, the fitted score-vs-evaluation curve against Lichess's, the blend of observed and expected score, and the stop rule's target and floor, all on an 80/20 split of the games by row. On GitHub: **Actions → Research: practical evaluation → Run workflow**, on a branch where **Build bundle** has run. It restores the latest pipeline cache read-only, runs the tests and the analysis, adds `report.md` to the run summary and uploads `report.md` and `results.json` as the `practical-eval` artifact. It commits nothing and downloads nothing from Hugging Face.
+
+Locally, on fixture files only:
+
+```bash
+python -m research.practical_eval --games 'dir/games-*.parquet' \
+  --bundle ../../data/bundles/2025-09-800-rapid.sqlite.gz --out research-out
+```
+
 ## Sources
 
 - Games: [Lichess/standard-chess-games](https://huggingface.co/datasets/Lichess/standard-chess-games), CC0.

@@ -20,3 +20,7 @@ __pycache__/
 
 # Pipeline caches (filtered games, evaluation extracts)
 tools/pipeline/cache/
+
+# Research analysis output (tools/pipeline/research)
+tools/pipeline/research-out/
+tools/pipeline/research-out.log
