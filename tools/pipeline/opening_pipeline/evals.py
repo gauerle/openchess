@@ -1,0 +1,58 @@
+"""Best engine evaluation per in-scope position, from the Lichess evaluations dataset (shaping doc, P6)."""
+
+import hashlib
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import chess
+import duckdb
+
+EVALS_GLOB = "hf://datasets/Lichess/chess-position-evaluations/data/*.parquet"
+
+
+@dataclass(frozen=True)
+class Eval:
+    cp: int | None    # white's view; None when the score is a mate
+    mate: int | None  # moves to mate, white's view; None when not a mate score
+    depth: int
+
+
+def _match_fields(fen: str) -> str:
+    """Pieces, side to move and en passant: the FEN fields Lichess writes the same way we do (F9)."""
+    fields = fen.split(" ")
+    return f"{fields[0]} {fields[1]} {fields[3]}"
+
+
+def best_evals(keys: Iterable[str], sources: Sequence[str], cache: Path) -> dict[str, Eval]:
+    """One evaluation per key: deepest, then most nodes, then smallest line. Cached by keys and sources."""
+    wanted = sorted(set(keys))
+    digest = hashlib.sha256("\n".join(wanted + ["--"] + list(sources)).encode()).hexdigest()[:16]
+    cached = cache / f"evals-{digest}.parquet"
+    con = duckdb.connect()
+    if not cached.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        con.execute("CREATE TABLE wanted (fields TEXT)")
+        con.executemany("INSERT INTO wanted VALUES (?)", [(_match_fields(k),) for k in set(wanted)])
+        candidates = con.execute(
+            """SELECT fen, line, CAST(depth AS INTEGER), knodes, cp, mate
+               FROM read_parquet(?)
+               WHERE split_part(fen, ' ', 1) || ' ' || split_part(fen, ' ', 2) || ' ' || split_part(fen, ' ', 4)
+                     IN (SELECT fields FROM wanted)""",
+            [list(sources)],
+        ).fetchall()
+        wanted_set = set(wanted)
+        best: dict[str, tuple] = {}
+        for fen, line, depth, knodes, cp, mate in candidates:
+            key = chess.Board(fen).epd()  # cleans castling rights Lichess left in place
+            if key not in wanted_set:
+                continue
+            rank = (-depth, -(knodes or 0), line or "")
+            if key not in best or rank < best[key][0]:
+                best[key] = (rank, cp, mate, depth)
+        con.execute("CREATE TABLE result (key TEXT, cp INTEGER, mate INTEGER, depth INTEGER)")
+        con.executemany("INSERT INTO result VALUES (?, ?, ?, ?)",
+                        [(k, cp, mate, depth) for k, (_, cp, mate, depth) in sorted(best.items())])
+        con.execute(f"COPY (SELECT * FROM result ORDER BY key) TO '{cached}' (FORMAT parquet)")
+    rows = con.execute(f"SELECT key, cp, mate, depth FROM '{cached}'").fetchall()
+    return {key: Eval(cp, mate, depth) for key, cp, mate, depth in rows}
