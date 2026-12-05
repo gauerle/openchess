@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.3 · 2026-12-05 · Status: approved for version 1 (personal test build)
+Version 1.4 · 2026-12-05 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.4:** the advantage stop becomes a practical evaluation against players at your rating, fitted from data over time (§4.2); when a line stops the app points to the next variation (§4.2); move order: the drill shows when the order of your moves matters and when it does not (§5.1) (founder, 2026-12-05).
 
 **Changes in 1.3:** repertoire depth and advantage stop (§4.2); lessons end by length, ECO names label them (§5.3); step-by-step line builder in Milestone 0 (§12) (founder, 2026-12-05).
 
@@ -69,7 +71,13 @@ Existing tools each solve part of the problem:
 - At **the opponent's** turn: every reply whose position stays above the coverage goal, weighted by its frequency.
 - **Where a line stops** (founder, 2026-12-05):
   - **Repertoire depth:** no cards after your `repertoireDepth`-th move (default 12, at most 15; user setting).
-  - **Advantage stop:** after your move, if the resulting position gives you a winning chance of at least `advantageStop` (default 60%, Lichess formula, from the position's evaluation; user setting), no opponent replies are followed from it. A position with no evaluation never stops a line.
+  - **Advantage stop (practical evaluation):** after your move, the line stops (no opponent replies are followed) when you are likely to win **against players at your rating**, not merely by the engine. Humans at your rating are not perfect, so the decision looks at what they actually play and how those games went. It is a model whose parameters are fitted from data and improve as the bundles grow and as your own games come in (`docs/shaping/spike-practical-evaluation.md`). Version 1, until the fitted model replaces it, stops the line when all of these hold (founder, 2026-12-05):
+    1. **Against the replies people play:** your expected winning chance over the opponent's replies at your rating, each weighted by how often it is played and scored by the engine evaluation after it, is at least `advantageStop` (default 60%, Lichess formula; user setting). Replies with no evaluation are left out; if those left in hold less than half of the games, the line does not stop. With fewer than `minGames` games of replies, the position's own evaluation is used instead.
+    2. **In games at your rating:** your score (wins + half the draws) in the games that reached the position is at least `advantageStop`, when there are at least `minGames` such games; with fewer, this check is skipped.
+    3. **No covered refutation:** every reply that stays above the coverage goal leads to a position the engine scores at 50% or better for you; a covered reply with no evaluation keeps the line going.
+
+    A checkmate you deliver always stops a line. The decision belongs to the position, so every move order that reaches it gets the same answer.
+  - **When a line stops,** the app says why, with the numbers ("from game data"), and points to the next variation to train: the next lesson in order, or in the line builder the nearest branch of yours still open.
 - **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move.
 
 ### 4.3 Reach probability
@@ -103,6 +111,12 @@ Existing tools each solve part of the problem:
 | Real game: you left your own prep at this card | Again |
 
 **Slip:** after a move that is not accepted, and before the answer is shown, you can say it was a slip (misclick or lapse of attention) and try once more. A correct retry is Hard, a second miss is Again; the entry carries the `slip` flag. A slip does not make later cards in the item Hard (founder, 2026-12-05).
+
+**Move order:** early in a line the order of your moves often does not matter; sometimes it does (tempo, threats). Most trainers mark any other order wrong. Here, when you play a move that is not accepted but sound (within 4% win probability of your move), the drill looks at the opponent's replies at your rating after it:
+- **The order does not matter** when the most played reply brings the position back to one of your later moves in the same item. The move counts as correct (Good or Hard by the usual rules, flag `order`), that reply is auto-played and the item continues; your cards skipped on the way are not graded this time.
+- **The order matters** when it does not: the move is a soft fail ("OK — but your move here is X").
+
+In both cases the drill shows the facts behind it, per reply, from game data: which replies lead back to your line and which leave it, with their shares at your rating and the engine evaluation of both orders (for example "After 2…Nc6 (61% at your level) you are back in your line; after 2…d5 (24%) the game leaves it"). It never writes a reason such as tempo or threats (D5); the numbers show it (founder, 2026-12-05).
 
 "Sound" = within 4% win probability of the engine's best (Lichess's win-probability formula).
 

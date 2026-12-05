@@ -65,9 +65,11 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | R17 | Nothing from Phase 3+: no priority score, compression, accuracy check, game import, "my move" setting, similarity | Must-have |
 | R18 | After a miss, you can say it was a slip (misclick or lapse of attention) before the answer is shown, and try once more (Q1) | Must-have |
 | R19 | The soft-fail check has an evaluation for the move played even outside the bundle (Q3) | Must-have |
-| R20 | Lines stop at a repertoire depth (default your 12th move, at most 15) and where your move reaches an advantage (winning chance ≥ 60% from the position's evaluation); both are user settings (Q6) | Must-have |
+| R20 | Lines stop at a repertoire depth (default your 12th move, at most 15) and where your move reaches an advantage that holds against the replies played at your rating and in their game results, with no covered refutation (60%); both are user settings (Q6, Q8) | Must-have |
 | R21 | Lessons end after a set number of your moves (default 6, user setting) or where the line stops; ECO names label lessons but do not end them (Q5) | Must-have |
 | R22 | You can build your lines step by step: walk the tree from the start, see each move's game statistics and evaluation, choose your move, and see where the line stops (depth or advantage) (Q7) | Must-have |
+| R23 | In the drill, a sound other order of your moves counts as correct when the opponent's most played reply comes back to your line, and the drill shows, from game data, which replies come back and which leave (Q9) | Must-have |
+| R24 | When a line stops, the app says why with the numbers and points to the next variation to train (Q10) | Must-have |
 
 ## Shapes
 
@@ -151,9 +153,11 @@ Source of truth: `DIRECTIVES.md` v1.1 (§2, §4, §5.1–5.3, §6, §8, §10, §
 | R17 | Nothing from Phase 3+: no priority score, compression, accuracy check, game import, "my move" setting, similarity | Must-have | ✅ |
 | R18 | After a miss, you can say it was a slip (misclick or lapse of attention) before the answer is shown, and try once more (Q1) | Must-have | ✅ |
 | R19 | The soft-fail check has an evaluation for the move played even outside the bundle (Q3) | Must-have | ✅ |
-| R20 | Lines stop at a repertoire depth (default your 12th move, at most 15) and where your move reaches an advantage (winning chance ≥ 60% from the position's evaluation); both are user settings (Q6) | Must-have | ✅ |
+| R20 | Lines stop at a repertoire depth (default your 12th move, at most 15) and where your move reaches an advantage that holds against the replies played at your rating and in their game results, with no covered refutation (60%); both are user settings (Q6, Q8) | Must-have | ✅ |
 | R21 | Lessons end after a set number of your moves (default 6, user setting) or where the line stops; ECO names label lessons but do not end them (Q5) | Must-have | ✅ |
 | R22 | You can build your lines step by step: walk the tree from the start, see each move's game statistics and evaluation, choose your move, and see where the line stops (depth or advantage) (Q7) | Must-have | ✅ |
+| R23 | In the drill, a sound other order of your moves counts as correct when the opponent's most played reply comes back to your line, and the drill shows, from game data, which replies come back and which leave (Q9) | Must-have | ✅ |
+| R24 | When a line stops, the app says why with the numbers and points to the next variation to train (Q10) | Must-have | ✅ |
 
 All requirements pass; no part is flagged.
 
@@ -168,6 +172,9 @@ All requirements pass; no part is flagged.
 | Q5 | Where a lesson ends (after Task 5 showed 62–78% one-card lessons under "stop at the first named position") | **By length**: a lesson holds up to `lessonLength` of your moves (default 6, user setting) and ends earlier only where the line stops; ECO names label lessons. `DIRECTIVES.md` §5.3 updated (1.3) |
 | Q6 | How deep lines go | **Repertoire depth** setting (default your 12th move, at most 15) and an **advantage stop**: after your move, a position where you win ≥ 60% (Lichess formula) follows no replies. `DIRECTIVES.md` §4.2 updated (1.3) |
 | Q7 | Chessbook-style building | **Step-by-step line builder in Phase 2** (C11), replacing the per-position move editor. `DIRECTIVES.md` §4.2, §12 updated (1.3) |
+| Q8 | What the advantage stop looks at | **Replies played at your rating and the game results**: the frequency-weighted engine score over the replies, your score in games at 800–999, and no reply above the coverage goal below 50% for you; all at 60%. `DIRECTIVES.md` §4.2 updated (1.4) |
+| Q9 | Interchangeable move orders | **The drill shows when order matters**: a sound other move whose most played reply comes back to a later move of yours in the item counts as correct (flag `order`); otherwise it is a soft fail. Either way the drill lists each reply's share and whether it leads back, from game data, with no prose reasons. `DIRECTIVES.md` §5.1 updated (1.4) |
+| Q10 | How the stop should improve | **A practical evaluation fitted from data**, better as bundles grow and your games come in; version 1 is the Q8 rule with its numbers in one place; research in `spike-practical-evaluation.md` first, before Task 5C (founder: "Research first"). When a line stops, the app says why and points to the next variation. `DIRECTIVES.md` §4.2 updated (1.4) |
 
 ## Decisions taken from the directives or the data (not asked)
 
