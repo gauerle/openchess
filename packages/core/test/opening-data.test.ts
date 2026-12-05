@@ -5,6 +5,7 @@ import {
   openingDataFromRows,
   positionKey,
   sideToMove,
+  terminalEvaluation,
   winPercent,
   type MoveRow,
   type PositionKey,
@@ -47,6 +48,26 @@ describe('sideToMove', () => {
   });
 });
 
+describe('terminalEvaluation', () => {
+  it('gives mate for Black when White is checkmated', () => {
+    expect(terminalEvaluation(key(['f3', 'e5', 'g4', 'Qh4#']))).toEqual({ mate: -1, depth: 0 });
+  });
+
+  it('gives mate for White when Black is checkmated', () => {
+    const mated = key(['e4', 'e5', 'Bc4', 'Nc6', 'Qh5', 'Nf6', 'Qxf7#']);
+    expect(terminalEvaluation(mated)).toEqual({ mate: 1, depth: 0 });
+  });
+
+  it('gives cp 0 for stalemate', () => {
+    expect(terminalEvaluation('7k/5Q2/6K1/8/8/8/8/8 b - -' as PositionKey)).toEqual({ cp: 0, depth: 0 });
+  });
+
+  it('gives nothing for a position where the game goes on', () => {
+    expect(terminalEvaluation(start)).toBeUndefined();
+    expect(terminalEvaluation(key(['e4', 'e5', 'Bc4', 'Nc6', 'Qh5']))).toBeUndefined();
+  });
+});
+
 describe('openingDataFromRows', () => {
   it('turns rows into positions with sorted moves; missing depth means no evaluation', () => {
     const positions: PositionRow[] = [
@@ -86,6 +107,17 @@ describe('openingDataFromRows', () => {
     expect(data.positions.get(start)!.moves.map((m) => m.uci)).toEqual(['d2d4', 'e2e4']);
   });
 
+  it('keeps a cp 0 evaluation', () => {
+    const data = openingDataFromRows([], [[start, 5, 0, null, 30]], []);
+    expect(data.positions.get(start)!.evaluation).toEqual({ cp: 0, depth: 30 });
+  });
+
+  it('replaces a stored mate 0 with the terminal evaluation of the position', () => {
+    const mated = key(['f3', 'e5', 'g4', 'Qh4#']);
+    const data = openingDataFromRows([], [[mated, 5, null, 0, 20]], []);
+    expect(data.positions.get(mated)!.evaluation).toEqual({ mate: -1, depth: 0 });
+  });
+
   it('refuses a move from a position that has no row', () => {
     const moves: MoveRow[] = [[start, 'e2e4', 'e4', afterE4, 1, 1, 0, 0]];
     expect(() => openingDataFromRows([], [[afterE4, 1, null, null, null]], moves)).toThrow(/no position row/);
@@ -112,6 +144,11 @@ describe('fixtureData', () => {
     const castle = data.positions.get(key(italian))!.moves[0]!;
     expect(castle).toMatchObject({ uci: 'e1g1', san: 'O-O', to: key([...italian, 'O-O']) });
     expect(data.positions.get(castle.to)!.evaluation).toEqual({ mate: 7, depth: 30 });
+  });
+
+  it('keeps a cp 0 evaluation', () => {
+    const data = fixtureData([{ line: [], san: 'e4', games: 3, cp: 0 }]);
+    expect(data.positions.get(afterE4)!.evaluation).toEqual({ cp: 0, depth: 30 });
   });
 
   it('throws on an illegal move', () => {

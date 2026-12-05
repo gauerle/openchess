@@ -48,6 +48,17 @@ describe('buildEcoGraph', () => {
   });
 });
 
+describe('buildEcoGraph uci', () => {
+  it('writes castling as the king two-square move, like the bundle', () => {
+    const result = buildEcoGraph([line('Line D', '1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 O-O')]);
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const white = result.value.nodes.get(keyOf(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5']))!;
+    expect(white.edges.map((e) => e.uci)).toEqual(['e1g1']);
+    const black = result.value.nodes.get(keyOf(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O', 'Nf6', 'd3']))!;
+    expect(black.edges.map((e) => e.uci)).toEqual(['e8g8']);
+  });
+});
+
 describe('buildEcoGraph ply', () => {
   it('is the shortest distance from the start even when the shorter line comes later', () => {
     // The first line returns to the start position before 3. e4, so it reaches e4 at ply 5.

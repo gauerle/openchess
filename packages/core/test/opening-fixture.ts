@@ -1,10 +1,9 @@
-import type { Move } from 'chessops/types';
 import { makeSan } from 'chessops/san';
-import { makeUci, squareFile, squareRank } from 'chessops/util';
 import {
   openingDataFromRows,
   positionKey,
   replaySan,
+  standardUci,
   type MoveRow,
   type OpeningData,
   type PositionKey,
@@ -27,15 +26,6 @@ export interface FixtureEntry {
   black?: number;
 }
 
-/** UCI as the bundle writes it: castling as the king's two-square move (e1g1), not chessops' king-takes-rook. */
-function standardUci(move: Move, kingMove: boolean): string {
-  if (!('from' in move) || !kingMove) return makeUci(move);
-  const fileStep = squareFile(move.to) - squareFile(move.from);
-  if (Math.abs(fileStep) < 2) return makeUci(move);
-  const to = squareRank(move.from) * 8 + (fileStep > 0 ? 6 : 2);
-  return makeUci({ from: move.from, to });
-}
-
 /**
  * Builds opening data from SAN lines: each entry adds one move after `line`, with the keys computed.
  * A position's `games` is the larger of the games of the moves into it and out of it.
@@ -53,8 +43,7 @@ export function fixtureData(entries: readonly FixtureEntry[]): OpeningData {
     const move = parseSanLenient(pos, entry.san);
     if (!move) throw new Error(`illegal move ${entry.san} after ${entry.line.join(' ') || 'the start'}`);
     const from = positionKey(pos);
-    const kingMove = 'from' in move && pos.board.getRole(move.from) === 'king';
-    const uci = standardUci(move, kingMove);
+    const uci = standardUci(pos, move);
     const san = makeSan(pos, move);
     if (moves.some(([f, u]) => f === from && u === uci)) throw new Error(`duplicate move ${san} after ${entry.line.join(' ')}`);
     pos.play(move);

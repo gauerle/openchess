@@ -1,14 +1,15 @@
 import { Chess } from 'chessops/chess';
 import { makeSan } from 'chessops/san';
-import { makeUci } from 'chessops/util';
 import { positionKey, type PositionKey } from '../position-key';
 import { parseSanLenient } from '../replay';
 import { err, ok, type Result } from '../result';
+import { standardUci } from '../uci';
 import type { EcoLine } from './parse';
 
 export interface EcoEdge {
   /** Canonical SAN, as chessops writes it. */
   san: string;
+  /** Standard UCI: castling is the king's two-square move (e1g1), see `uci.ts`. */
   uci: string;
   to: PositionKey;
 }
@@ -46,6 +47,7 @@ export function buildEcoGraph(lines: readonly EcoLine[]): Result<EcoGraph, EcoBu
       const move = parseSanLenient(pos, san);
       if (!move) return err({ kind: 'illegal-move', ...line.source, ply: i + 1, san });
       const edgeSan = makeSan(pos, move);
+      const uci = standardUci(pos, move);
       pos.play(move);
       const key = positionKey(pos);
       let child = nodes.get(key);
@@ -53,7 +55,6 @@ export function buildEcoGraph(lines: readonly EcoLine[]): Result<EcoGraph, EcoBu
         child = { key, ply: Infinity, edges: [], parents: [] };
         nodes.set(key, child);
       }
-      const uci = makeUci(move);
       if (!node.edges.some((e) => e.uci === uci)) node.edges.push({ san: edgeSan, uci, to: key });
       if (!child.parents.includes(node.key)) child.parents.push(node.key);
       node = child;
