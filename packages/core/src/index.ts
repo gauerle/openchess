@@ -17,3 +17,4 @@ export {
   type PositionStat,
   type Side,
 } from './opening-data';
+export { practicalMove, type MoveReason } from './practical';
