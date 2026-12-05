@@ -164,16 +164,20 @@ export interface Pick { id: number; side: Side; eco: string; name: string; sans:
 export interface AcceptedEntry { key: PositionKey; moves: string[]; source: 'introduced' | 'edited' } // uci
 export interface RepertoireSettings { coverage: number; minGames: number }
 export interface Card { key: PositionKey; side: Side; accepted: string[]; reason: MoveReason; reach: number; ply: number;
-  path: { uci: string; san: string }[]; name: string; pickId: number }
+  path: { uci: string; san: string }[]; name: string; pickId: number } // pickId: scope owner, the smallest pick id whose scope reaches the card
+// MoveReason (Task 3) gains `pickId?: number`, set when rule is 'pick': the id of the pick whose line set the move.
+// Conflict: a pick whose line move at a card is not among the card's accepted moves; `kept` is the earlier pick
+// that set the move, or 'accepted' when an accepted entry (learned or edited move) decides it.
+export interface Conflict { pickId: number; key: PositionKey; kept: { pickId: number } | 'accepted' }
 // Reach and parents are per side: a position can be a card in one side's tree and an opponent position in the other's.
 // `cards` stays one map: a card is a position where you are to move, so White and Black cards never share a key.
 export interface SideTree { reach: ReadonlyMap<PositionKey, number>; parents: ReadonlyMap<PositionKey, { from: PositionKey; uci: string; san: string }[]> }
 export interface Repertoire { cards: ReadonlyMap<PositionKey, Card>; sides: Readonly<Record<Side, SideTree>>;
-  conflicts: { pickId: number; key: PositionKey; keptPickId: number }[] }
+  conflicts: Conflict[] }
 export function buildRepertoire(data: OpeningData, eco: EcoGraph, picks: readonly Pick[],
   accepted: ReadonlyMap<PositionKey, AcceptedEntry>, settings: RepertoireSettings): Repertoire;
 ```
-Algorithm (per side, picks in `id` order): layers by ply from the start (reach 1) up to ply 30. At your turn: move = `accepted` entry, else the pick's next move while still on the pick's line, else `practicalMove`; no move → no card; the first accepted move carries the full reach to its target. At the opponent's turn: skip if Σ games < `minGames`; before the pick's first move of yours, follow only the line's move (at its frequency); after it, every move, reach × games / Σ. Sum arrivals per position; drop positions below `1 / coverage`; ignore moves into positions first reached at an earlier ply. `path` follows, from each position, the parent with the most reach (ties: smaller uci). `name` = name of the deepest node on `path` (including the card) with `eco.nodes.get(k)?.opening`. White and Black cards are keyed apart only by position (a position belongs to one side: the side to move).
+Algorithm (per side, picks in `id` order): layers by ply from the start (reach 1) up to ply 30. At your turn: move = the first legal `accepted` move (normalised to standard UCI; illegal ones skipped; none left → as if no entry), else the pick's next move while still on the pick's line, else `practicalMove`; no move → no card; the first accepted move carries the full reach to its target. At the opponent's turn: skip if Σ games < `minGames`; before the pick's first move of yours, follow only the line's move (at its frequency); after it, every move, reach × games / Σ. Sum arrivals per position; drop positions below `1 / coverage`; ignore moves into positions first reached at an earlier ply. A position dropped below the goal at ply k may come back at ply k+2 with only its deeper arrivals (the review measured 0 of these on the real bundle). Picks none of whose moves replay are ignored. `path` follows, from each position, the parent edge contributing the most reach (parent reach × probability of the move; ties: smaller uci). `name` = name of the deepest node on `path` (including the card) with `eco.nodes.get(k)?.opening`. White and Black cards are keyed apart only by position (a position belongs to one side: the side to move).
 
 - [ ] **Step 1: Failing tests** (fixtures; `eco` = real graph from `loadVendoredEco()`)
 ```ts
@@ -188,7 +192,7 @@ test('two picks sharing moves give one card per position', ...); // Italian + Ru
 test('cards are named by the deepest ECO line on their path', ...); // card after 1.e4 c5 → 'Sicilian Defense'
 test('real bundle: White after 1.e4 at 1 in 100', ...);     // pick B00 King's Pawn Game; record the card count in the test; it must be between 40 and 90 (F3 prototype: 63; built: 64 = the start card + 63)
 ```
-Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle, a White pick of 1.e4 or 1.d4 and coverage in [20, 500], every position in `sides[side].reach` other than the start has reach = Σ over its `sides[side].parents` of (parent reach × probability of that move), where your move's probability is 1 and an opponent move's is games / Σ; and every card's reach ≥ 1 / coverage.
+Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle, a White pick of 1.e4 or 1.d4 or a Black pick of 1.e4 c5, and coverage in [20, 500], every position in `sides[side].reach` other than the start has reach = Σ over its `sides[side].parents` of (parent reach × probability of that move), where your move's probability is 1 and an opponent move's is games / Σ; and every card's reach ≥ 1 / coverage. Also: every followed move from a tree position at ply k into a tree position at ply k+1 is in that position's `parents`, and the followed moves into a position outside the tree (or one that enters it later) sum, per layer, to a reach below the goal.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well).
 - [ ] **Step 5: Commit** `feat(core): repertoire from picks with reach over transpositions`
 
@@ -201,7 +205,7 @@ Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle,
 export interface Lesson { id: string; side: Side; name: string; cards: PositionKey[]; reach: number }
 export function splitLessons(rep: Repertoire, nameAt: (key: PositionKey) => string | undefined): Lesson[]; // ordered by reach desc, then id
 ```
-A lesson starts at a card with no lesson whose nearest card ancestor on `path` already has one (or the first card), and follows, from each card, the child card with the most reach. It ends after card *c* when the position after *c*'s move or the next position on the line has a name, when no reply is above the goal, or at 6 cards. `id` = `${side}:${firstCardKey}`; `name` = the deepest name met in the lesson, else the first card's `name`.
+A lesson starts at a card with no lesson whose nearest card ancestor on `path` already has one (or the first card), and follows, from each card, the child card with the most reach. It ends after card *c* when the position after *c*'s move or the next position on the line has a name, when no reply is above the goal, or at 6 cards. `id` = `${side}:${firstCardKey}`; `name` = the deepest name met in the lesson, else the first card's `name`. A card or lesson whose name is `''` (the start position) shows the fixed label "Starting position".
 
 - [ ] **Step 1: Failing tests** (stub `nameAt`)
 ```ts
@@ -239,7 +243,7 @@ expect(reasonText({ uci: 'c7c5', san: 'c5', games: 500, share: 0.28, evaluation:
   .toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
 expect(gameDataLine(d, afterE4, 1)).toBe('Next move at your level: 1…c5 in 28% of games (from game data)');
 ```
-`reasonText` for `popular-no-eval` drops the engine part; for `pick` → "From the line you picked: {name}"; for `edited` → "Your choice".
+`reasonText` for `popular-no-eval` drops the engine part; for `pick` → "From the line you picked: {name}" (the pick is `reason.pickId`); for `edited` → "Your choice"; for `introduced` → the same text as `practical` (or `popular-no-eval` when there is no evaluation), from the bundle numbers in the reason. A card or lesson whose name is `''` (the start position) shows the fixed label "Starting position".
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
 - [ ] **Step 5: Commit** `feat(core): reasons and data lines labelled "from game data"`
 
@@ -374,9 +378,9 @@ export async function addPick(p: Omit<Pick, 'id'>): Promise<number>;
 export async function setAccepted(key: PositionKey, moves: string[], source: 'introduced' | 'edited', ts: number): Promise<void>;
 export function useRepertoire(): { data: OpeningData; rep: Repertoire; lessons: Lesson[]; picks: Pick[] } | undefined; // rebuilt when picks, repertoire or settings change (Dexie liveQuery)
 ```
-Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" and any conflict ("You already play {san} here ({pick name})"); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with name, accepted SAN, `aboutOneIn(reach)` and `reasonText`.
+Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" (the candidate's cards = card keys in the preview that are not in the current repertoire, not counted by `pickId`) and any conflict of the candidate pick (`Conflict`: "You already play {san} here ({pick name})" with `kept.pickId`, or with the learned move when `kept` is `'accepted'`; `{san}` is the card's `reason.san`); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with name (`''` shows "Starting position"), accepted SAN, `aboutOneIn(reach)` and `reasonText`.
 
-- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → about 59 cards (record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
+- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → 48 cards (core's count at 1 in 100; record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
 - [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
 
 ### Task 12 (V3 + V4): Drill, reviews and the smoke test

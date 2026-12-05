@@ -62,13 +62,25 @@ describe('buildRepertoire', () => {
     expect(rep.conflicts).toEqual([]);
   });
 
+  it('keeps a reply whose reach equals the coverage goal', () => {
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 1000 },
+      { line: ['e4'], san: 'c5', games: 750 },
+      { line: ['e4'], san: 'e5', games: 250 },
+      { line: ['e4', 'c5'], san: 'Nf3', games: 750 },
+      { line: ['e4', 'e5'], san: 'Nf3', games: 250 },
+    ]);
+    const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(4));
+    expect(rep.cards.get(key(['e4', 'e5']))?.reach).toBe(0.25);
+  });
+
   it('gives a card the move of the pick with its bundle numbers', () => {
     const rep = buildRepertoire(e4Replies, eco, [kingsPawn], none, settings(5));
     expect(rep.cards.get(start)).toEqual({
       key: start,
       side: 'white',
       accepted: ['e2e4'],
-      reason: { uci: 'e2e4', san: 'e4', games: 1000, share: 1, evaluation: { cp: 30, depth: 30 }, rule: 'pick' },
+      reason: { uci: 'e2e4', san: 'e4', games: 1000, share: 1, evaluation: { cp: 30, depth: 30 }, rule: 'pick', pickId: 1 },
       reach: 1,
       ply: 0,
       path: [],
@@ -120,6 +132,27 @@ describe('buildRepertoire', () => {
     // The path follows the larger share of the reach: 0.4 through 1…e6.
     expect(card.path.map((m) => m.san)).toEqual(['d4', 'e6', 'c4', 'Nf6']);
     expect(card.ply).toBe(4);
+  });
+
+  it('sums transposed arrivals before comparing them with the goal', () => {
+    // Coverage 2 (goal 0.5): 1.d4 Nf6 (0.5) 2.c4 e6 (0.6) gives 0.3 and 1.d4 e6 (0.5) 2.c4 Nf6 (0.8)
+    // gives 0.4; each is below the goal, their sum 0.7 is not.
+    const data = fixtureData([
+      { line: [], san: 'd4', games: 1000 },
+      { line: ['d4'], san: 'Nf6', games: 500 },
+      { line: ['d4'], san: 'e6', games: 500 },
+      { line: ['d4', 'Nf6'], san: 'c4', games: 500 },
+      { line: ['d4', 'e6'], san: 'c4', games: 500 },
+      { line: ['d4', 'Nf6', 'c4'], san: 'e6', games: 300 },
+      { line: ['d4', 'Nf6', 'c4'], san: 'g6', games: 200 },
+      { line: ['d4', 'e6', 'c4'], san: 'Nf6', games: 400 },
+      { line: ['d4', 'e6', 'c4'], san: 'd5', games: 100 },
+      { line: ['d4', 'Nf6', 'c4', 'e6'], san: 'Nc3', games: 700 },
+    ]);
+    const rep = buildRepertoire(data, eco, [pick(1, 'white', 'A40', "Queen's Pawn Game", ['d4'])], none, settings(2));
+    const merged = key(['d4', 'Nf6', 'c4', 'e6']);
+    expect(rep.cards.get(merged)?.reach).toBeCloseTo(0.7, 12);
+    expect(rep.sides.white.parents.get(merged)).toHaveLength(2);
   });
 
   it('ignores a move back into a position reached at an earlier ply', () => {
@@ -196,9 +229,86 @@ describe('buildRepertoire', () => {
     const atNc6 = key(['e4', 'e5', 'Nf3', 'Nc6']);
     const rep = buildRepertoire(data, eco, [ruyLopez, italian], none, settings(100));
     expect(rep.cards.get(atNc6)).toMatchObject({ accepted: ['f1c4'], reason: { san: 'Bc4', rule: 'pick', games: 400, share: 0.4 } });
-    expect(rep.conflicts).toEqual([{ pickId: 2, key: atNc6, keptPickId: 1 }]);
+    expect(rep.cards.get(atNc6)!.reason.pickId).toBe(1);
+    expect(rep.conflicts).toEqual([{ pickId: 2, key: atNc6, kept: { pickId: 1 } }]);
     expect(rep.cards.has(key(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5']))).toBe(true);
     expect(rep.cards.has(key(['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6']))).toBe(false);
+  });
+
+  it('reports a pick whose move differs from an accepted move', () => {
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 1000 },
+      { line: ['e4'], san: 'e5', games: 1000 },
+      { line: ['e4', 'e5'], san: 'Nf3', games: 1000 },
+      { line: ['e4', 'e5', 'Nf3'], san: 'Nc6', games: 1000 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6'], san: 'Bb5', games: 600 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6'], san: 'Bc4', games: 400 },
+    ]);
+    const atNc6 = key(['e4', 'e5', 'Nf3', 'Nc6']);
+    const learned = (moves: string[]) =>
+      new Map<PositionKey, AcceptedEntry>([[atNc6, { key: atNc6, moves, source: 'introduced' }]]);
+
+    const italianAfterLearned = buildRepertoire(data, eco, [italian], learned(['f1b5']), settings(100));
+    expect(italianAfterLearned.cards.get(atNc6)).toMatchObject({ accepted: ['f1b5'], reason: { san: 'Bb5', rule: 'introduced' } });
+    expect(italianAfterLearned.conflicts).toEqual([{ pickId: 1, key: atNc6, kept: 'accepted' }]);
+
+    // Bb5 is the Ruy Lopez's move: only the Italian disagrees with what you play.
+    const bothAfterLearned = buildRepertoire(data, eco, [italian, ruyLopez], learned(['f1b5']), settings(100));
+    expect(bothAfterLearned.conflicts).toEqual([{ pickId: 1, key: atNc6, kept: 'accepted' }]);
+
+    // A pick's move among the accepted moves is no conflict.
+    const severalAccepted = buildRepertoire(data, eco, [italian, ruyLopez], learned(['f1b5', 'f1c4']), settings(100));
+    expect(severalAccepted.conflicts).toEqual([]);
+  });
+
+  it('ignores a pick none of whose moves replay', () => {
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 700 },
+      { line: [], san: 'd4', games: 300 },
+      { line: ['e4'], san: 'c5', games: 700 },
+      { line: ['d4'], san: 'd5', games: 300 },
+    ]);
+    for (const sans of [['Nf6?!'], ['e5'], []]) {
+      const rep = buildRepertoire(data, eco, [pick(1, 'black', 'X00', 'Line A', sans)], none, settings(100));
+      expect(rep.cards.size).toBe(0);
+      expect(rep.sides.black.reach.size).toBe(0);
+    }
+    const sicilian = pick(2, 'black', 'B20', 'Sicilian Defense', ['e4', 'c5']);
+    const withInvalid = buildRepertoire(data, eco, [pick(1, 'black', 'X00', 'Line A', ['e5']), sicilian], none, settings(100));
+    expect(withInvalid).toEqual(buildRepertoire(data, eco, [sicilian], none, settings(100)));
+    expect(withInvalid.sides.black.reach.has(key(['d4']))).toBe(false);
+  });
+
+  it('reads castling in either UCI form and skips accepted moves that are not legal', () => {
+    const line = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'];
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 1000 },
+      { line: ['e4'], san: 'e5', games: 1000 },
+      { line: ['e4', 'e5'], san: 'Nf3', games: 1000 },
+      { line: ['e4', 'e5', 'Nf3'], san: 'Nc6', games: 1000 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6'], san: 'Bc4', games: 1000 },
+      { line: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'], san: 'Bc5', games: 1000 },
+      { line, san: 'O-O', games: 600 },
+      { line, san: 'c3', games: 400 },
+    ]);
+    const atBc5 = key(line);
+    const entries = (moves: Record<string, string[]>) =>
+      new Map<PositionKey, AcceptedEntry>(
+        Object.entries(moves).map(([k, m]) => [k as PositionKey, { key: k as PositionKey, moves: m, source: 'edited' }]),
+      );
+
+    const castling = buildRepertoire(data, eco, [italian], entries({ [atBc5]: ['e1h1', 'c2c3'] }), settings(100));
+    expect(castling.cards.get(atBc5)).toMatchObject({
+      accepted: ['e1g1', 'c2c3'],
+      reason: { uci: 'e1g1', san: 'O-O', games: 600, share: 0.6, rule: 'edited' },
+    });
+
+    const partlyIllegal = buildRepertoire(data, eco, [italian], entries({ [start]: ['e2e5', 'e2e4'] }), settings(100));
+    expect(partlyIllegal.cards.get(start)).toMatchObject({ accepted: ['e2e4'], reason: { uci: 'e2e4', rule: 'edited' } });
+
+    // No legal accepted move left: the card falls back to the pick, as if there were no entry.
+    const allIllegal = buildRepertoire(data, eco, [italian], entries({ [start]: ['e2e5'] }), settings(100));
+    expect(allIllegal.cards.get(start)).toMatchObject({ accepted: ['e2e4'], reason: { uci: 'e2e4', rule: 'pick', pickId: 1 } });
   });
 
   it('builds one card per position from two picks that share their first moves', () => {
@@ -222,9 +332,10 @@ describe('buildRepertoire', () => {
     const italianOnly = buildRepertoire(data, eco, [italian], none, settings(100));
     const both = buildRepertoire(data, eco, [italian, ruyLopez], none, settings(100));
     expect([...both.cards.keys()]).toEqual([...italianOnly.cards.keys()]);
-    expect(new Set(both.cards.keys()).size).toBe(both.cards.size);
+    expect(both.cards).toEqual(italianOnly.cards);
+    expect(both.sides.white.parents.get(key(['e4', 'e5', 'Nf3', 'Nc6']))).toHaveLength(1);
     for (const card of both.cards.values()) expect(card.pickId).toBe(1);
-    expect(both.conflicts).toEqual([{ pickId: 2, key: key(['e4', 'e5', 'Nf3', 'Nc6']), keptPickId: 1 }]);
+    expect(both.conflicts).toEqual([{ pickId: 2, key: key(['e4', 'e5', 'Nf3', 'Nc6']), kept: { pickId: 1 } }]);
     expect(both.cards.get(key(['e4', 'e5']))!.reason).toMatchObject({ san: 'Nf3', rule: 'pick' });
 
     // Italian and Alapin share 1.e4: one card at the start, and both continuations below it.
@@ -232,7 +343,10 @@ describe('buildRepertoire', () => {
     expect(withAlapin.conflicts).toEqual([]);
     expect(withAlapin.cards.get(start)!.accepted).toEqual(['e2e4']);
     expect(withAlapin.cards.get(key(['e4', 'e5']))!.reason).toMatchObject({ san: 'Nf3', rule: 'pick' });
-    expect(withAlapin.cards.get(key(['e4', 'c5']))!.reason).toMatchObject({ san: 'c3', rule: 'pick' });
+    // The move after 1.e4 c5 comes from the Alapin (id 2); the card's scope owner is still pick 1.
+    expect(withAlapin.cards.get(key(['e4', 'c5']))!.reason).toMatchObject({ san: 'c3', rule: 'pick', pickId: 2 });
+    expect(withAlapin.cards.get(key(['e4', 'c5']))!.pickId).toBe(1);
+    expect(withAlapin.cards.get(key(['e4', 'e5']))!.reason.pickId).toBe(1);
     expect(withAlapin.cards.has(key(['e4', 'c5', 'c3', 'Nf6']))).toBe(true);
     expect(italianOnly.cards.get(key(['e4', 'c5']))!.reason).toMatchObject({ san: 'Nf3', rule: 'popular-no-eval' });
   });
@@ -266,7 +380,7 @@ describe('buildRepertoire', () => {
     ]);
     const rep = buildRepertoire(data, eco, [italian], none, settings(100));
     expect([...rep.cards.keys()]).toEqual([start, key(['e4', 'e5'])]);
-    expect(rep.cards.get(key(['e4', 'e5']))!.reason).toEqual({ uci: 'g1f3', san: 'Nf3', games: 0, share: 0, rule: 'pick' });
+    expect(rep.cards.get(key(['e4', 'e5']))!.reason).toEqual({ uci: 'g1f3', san: 'Nf3', games: 0, share: 0, rule: 'pick', pickId: 1 });
     expect(rep.sides.white.reach.get(key(['e4', 'e5', 'Nf3']))).toBe(1);
   });
 

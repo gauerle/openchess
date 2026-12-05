@@ -46,7 +46,10 @@ export interface Card {
   path: { uci: string; san: string }[];
   /** The deepest ECO name on `path`, the card's own position included; '' when none is named. */
   name: string;
-  /** The smallest id among the picks whose scope reaches the card. */
+  /**
+   * Scope owner: the smallest pick id whose scope reaches the card. The pick whose line set the
+   * move, if any, is `reason.pickId`.
+   */
   pickId: number;
 }
 
@@ -62,11 +65,16 @@ export interface SideTree {
   parents: ReadonlyMap<PositionKey, ParentEdge[]>;
 }
 
+/**
+ * A pick whose line has a move at one of your cards that is not among the card's accepted moves.
+ * `kept` says what decided the card's move: an earlier pick, or an accepted entry (a learned or
+ * edited move). The move you play there is the card's `reason` (`accepted[0]`).
+ */
 export interface Conflict {
-  /** The later pick, whose move at `key` is not played. */
+  /** The pick whose move at `key` is not played. */
   pickId: number;
   key: PositionKey;
-  keptPickId: number;
+  kept: { pickId: number } | 'accepted';
 }
 
 export interface Repertoire {
@@ -97,6 +105,8 @@ interface PickLine {
 interface Choice {
   accepted: string[];
   reason: MoveReason;
+  /** The move comes from an accepted entry. */
+  fromEntry?: true;
   to?: PositionKey;
 }
 
@@ -139,6 +149,20 @@ function playFromKey(key: PositionKey, uci: string): LineMove | undefined {
   return { uci: std, san, to: positionKey(pos.value) };
 }
 
+/** The accepted moves legal at `key`, in standard UCI (e1h1 becomes e1g1), without repeats. */
+function legalAccepted(key: PositionKey, moves: readonly string[]): string[] {
+  const setup = parseFen(key);
+  if (setup.isErr) return [];
+  const pos = Chess.fromSetup(setup.value);
+  if (pos.isErr) return [];
+  const legal: string[] = [];
+  for (const uci of moves) {
+    const std = normaliseUci(pos.value, uci);
+    if (std && !legal.includes(std)) legal.push(std);
+  }
+  return legal;
+}
+
 /** A reason for a move that is not chosen by the Practical rule, with the bundle's numbers for it. */
 function statedReason(
   data: OpeningData,
@@ -146,7 +170,9 @@ function statedReason(
   uci: string,
   rule: 'pick' | 'edited' | 'introduced',
   fallbackSan?: string,
+  pickId?: number,
 ): { reason: MoveReason; to?: PositionKey } {
+  const owner = pickId !== undefined ? { pickId } : {};
   const position = data.positions.get(key);
   const stat = position?.moves.find((m) => m.uci === uci);
   if (position && stat) {
@@ -160,12 +186,13 @@ function statedReason(
         share: total > 0 ? stat.games / total : 0,
         ...(evaluation ? { evaluation } : {}),
         rule,
+        ...owner,
       },
       to: stat.to,
     };
   }
   const played = playFromKey(key, uci);
-  const reason: MoveReason = { uci, san: played?.san ?? fallbackSan ?? uci, games: 0, share: 0, rule };
+  const reason: MoveReason = { uci, san: played?.san ?? fallbackSan ?? uci, games: 0, share: 0, rule, ...owner };
   return played ? { reason, to: played.to } : { reason };
 }
 
@@ -178,8 +205,9 @@ function compareUci(a: string, b: string): number {
  *
  * A pick's scope: from the start, only the line's moves are followed while it is the opponent's
  * turn; it opens at your first turn on the line (or where the line ends). From an open position,
- * every opponent reply is followed. Your move at a position: the first `accepted` move, else the
- * move of the earliest pick (by id) whose line goes on from the position, else the Practical move.
+ * every opponent reply is followed. Your move at a position: the first legal `accepted` move
+ * (standard UCI), else the move of the earliest pick (by id) whose line goes on from the position,
+ * else the Practical move. Picks none of whose moves replay are ignored.
  *
  * Reach is summed layer by layer (ply) up to ply 30: your move carries the full reach, an
  * opponent move `games / Σ games` of the position's moves, and only from positions with
@@ -198,7 +226,11 @@ export function buildRepertoire(
   const conflicts: Conflict[] = [];
   const sides = {} as Record<Side, SideTree>;
   for (const side of ['white', 'black'] as const) {
-    const lines = ordered.filter((p) => p.side === side).map(pickLine);
+    // A pick none of whose moves replays has no scope and is ignored.
+    const lines = ordered
+      .filter((p) => p.side === side)
+      .map(pickLine)
+      .filter((l) => l.moves.length > 0);
     sides[side] = buildSide(data, eco, side, lines, accepted, settings, cards, conflicts);
   }
   return { cards, sides, conflicts };
@@ -244,12 +276,13 @@ function buildSide(
     if (choices.has(key)) return choices.get(key);
     let choice: Choice | undefined;
     const entry = accepted.get(key);
+    const legal = entry ? legalAccepted(key, entry.moves) : [];
     const onLine = lineMoves.get(key)?.[0];
-    if (entry && entry.moves.length > 0) {
-      const { reason, to } = statedReason(data, key, entry.moves[0]!, entry.source);
-      choice = { accepted: [...entry.moves], reason, ...(to ? { to } : {}) };
+    if (entry && legal.length > 0) {
+      const { reason, to } = statedReason(data, key, legal[0]!, entry.source);
+      choice = { accepted: legal, reason, fromEntry: true, ...(to ? { to } : {}) };
     } else if (onLine) {
-      const { reason } = statedReason(data, key, onLine.move.uci, 'pick', onLine.move.san);
+      const { reason } = statedReason(data, key, onLine.move.uci, 'pick', onLine.move.san, onLine.pickId);
       choice = { accepted: [onLine.move.uci], reason, to: onLine.move.to };
     } else {
       const reason = practicalMove(data, key);
@@ -383,12 +416,10 @@ function buildSide(
       name: nameAt(key),
       pickId: scope && scope.size > 0 ? Math.min(...scope) : lines[0]!.pick.id,
     });
-    const onLine = lineMoves.get(key) ?? [];
-    const kept = onLine[0];
-    for (const other of onLine.slice(1)) {
-      if (kept && other.move.uci !== kept.move.uci) {
-        conflicts.push({ pickId: other.pickId, key, keptPickId: kept.pickId });
-      }
+    // With a line move here and no accepted entry, the move came from the earliest such pick.
+    for (const { pickId, move } of lineMoves.get(key) ?? []) {
+      if (choice.accepted.includes(move.uci)) continue;
+      conflicts.push({ pickId, key, kept: choice.fromEntry ? 'accepted' : { pickId: choice.reason.pickId! } });
     }
   }
 

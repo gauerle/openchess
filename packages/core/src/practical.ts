@@ -20,6 +20,8 @@ export interface MoveReason {
   /** Evaluation of the position after the move, White's view; undefined when there is none. */
   evaluation?: Evaluation;
   rule: 'practical' | 'popular-no-eval' | 'pick' | 'edited' | 'introduced';
+  /** Set when `rule` is 'pick': the id of the pick whose line set the move. */
+  pickId?: number;
 }
 
 /** Win probability a move must be within, in percentage points, of the best move's (DIRECTIVES.md §5.1). */
