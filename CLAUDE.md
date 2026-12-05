@@ -13,16 +13,17 @@
 
 ## Stack
 
-pnpm workspaces · TypeScript (strict) · Vitest · fast-check · chessops. Pipeline: Python 3.12 venv, DuckDB, python-chess, pytest. Later (not yet installed): ts-fsrs, React PWA with chessground, Tailwind, sql.js, Dexie, Stockfish WASM. See §10.
+pnpm workspaces · TypeScript (strict) · Vitest · fast-check · chessops. Pipeline: Python 3.12 venv, DuckDB, python-chess, pytest. Phase 2 adds: ts-fsrs, React PWA (vite-plugin-pwa) with chessground, Tailwind, sql.js, Dexie, Stockfish WASM (lite, single-threaded), Playwright. See §10.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `packages/core` | Position keys, SAN replay, ECO parser and graph (`src/`), vendored ECO data (`data/eco/`), tests (`test/`) |
-| `apps/web` | React + Vite app (empty shell) |
+| `apps/web` | React + Vite app: the drill (Phase 2) |
 | `tools/pipeline` | Python 3.12 + DuckDB bundle builder (`opening_pipeline/`, tests in `tests/`, parameters in `pipeline.toml`) |
 | `data/bundles/` | Built bundles (gzip SQLite, ≤ 5 MB), committed by the "Build bundle" workflow |
+| `data/wikibooks/` | Wikibooks page index (`index.json`), committed |
 | `.github/workflows/` | `build-bundle.yml`: the real bundle build, run by hand on GitHub Actions |
 | `fixtures/` | Golden cases shared by `core` and the pipeline |
 | `docs/shaping/`, `docs/superpowers/plans/` | Shaping docs and implementation plans per phase |
@@ -36,6 +37,8 @@ pnpm typecheck
 pnpm build
 pnpm --filter @opening-trainer/core test   # core only
 FC_SEED=42 pnpm --filter @opening-trainer/core test   # property tests with another seed (default 20261203)
+pnpm --filter @opening-trainer/web dev
+pnpm --filter @opening-trainer/web e2e    # Playwright smoke test (needs: pnpm --filter @opening-trainer/web exec playwright install chromium, run once by the founder)
 cd tools/pipeline && .venv/bin/pytest                # pipeline tests (fixtures only, no downloads)
 ```
 

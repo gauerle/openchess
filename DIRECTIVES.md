@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.1 · 2026-12-03 · Status: approved for version 1 (personal test build)
+Version 1.2 · 2026-12-05 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.2:** slip button in grading (§5.1); GitHub Pages hosting until Cloudflare (§10); `picks` store (§10).
 
 **Changes in 1.1:** Python + DuckDB pipeline over Lichess's published datasets (replaces Rust); Milestone 0 and an earlier start of daily use; session items defined; outcomes mapped to FSRS grades; cards = positions with a set of accepted moves; lesson-end rule; target retention; data fallbacks; boost formula; Wikibooks mapping rules; technical specs for the bundle, position keys, storage and review log.
 
@@ -93,6 +95,8 @@ Existing tools each solve part of the problem:
 | Retry later in the same session | Not recorded |
 | Real game: you played your accepted move | Good |
 | Real game: you left your own prep at this card | Again |
+
+**Slip:** after a move that is not accepted, and before the answer is shown, you can say it was a slip (misclick or lapse of attention) and try once more. A correct retry is Hard, a second miss is Again; the entry carries the `slip` flag. A slip does not make later cards in the item Hard (founder, 2026-12-05).
 
 "Sound" = within 4% win probability of the engine's best (Lichess's win-probability formula).
 
@@ -201,12 +205,12 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | `packages/sim` | Learner simulator: simulated learners (FSRS as "true" memory) to compare scheduling rules |
 | `apps/web` | React + Vite, PWA, Tailwind, `chessground` board, `sql.js` for the bundle, Stockfish WASM on demand |
 | `tools/pipeline` | Python + DuckDB (§9) |
-| Storage (version 1) | IndexedDB through **Dexie**. Stores: `cards`, `reviewLog`, `repertoire`, `imports`, `explanations`, `settings` |
+| Storage (version 1) | IndexedDB through **Dexie**. Stores: `cards`, `reviewLog`, `repertoire` (accepted moves per position), `picks` (the ECO lines you chose), `imports`, `explanations`, `settings` |
 | Review log | Append-only. Each entry: `{ v, ts, cardKey, move, grade, assisted, flags, source }` where `source` is drill or game. Card state is always rebuilt by replaying the log. `v` is the log format version, with written migrations |
 | Backup | Export/import of the review log and repertoire as one file |
 | External calls from the browser | Lichess (games, cloud evaluations), Chess.com (games), Wikibooks (MediaWiki API with `origin=*`). All allow cross-origin requests; one request at a time per service |
 | Later backend | Hono on Cloudflare Workers + Neon Postgres + Drizzle; sync = upload of the review log; Better Auth with Lichess OAuth (prototype first) |
-| Hosting | Cloudflare Pages for the app and the data bundles |
+| Hosting | GitHub Pages until the public version; then Cloudflare Pages for the app and the data bundles |
 
 ## 11. Legal and licensing
 - Project licence **AGPL-3.0**. GPL-3.0 libraries (chessground, chessops, Stockfish) are compatible. Ship Stockfish's licence and source link.

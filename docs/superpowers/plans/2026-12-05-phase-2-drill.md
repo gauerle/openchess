@@ -1,0 +1,461 @@
+# Phase 2 — Drill (Milestone 0) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The founder opens the app on GitHub Pages every day, picks openings by ECO name, and drills a repertoire filled in from the bundle, scheduled by FSRS, with a reason for every new item and a credited Wikibooks excerpt where one exists.
+
+**Architecture:** All chess and learning logic is pure TypeScript in `packages/core` (opening data, reach, Practical move, repertoire and lessons, reasons, grading and the item runner, FSRS replay, session builder), tested first with Vitest and fast-check. `apps/web` is React 19 + Vite 8: it loads the bundle with sql.js, keeps state in IndexedDB through Dexie, draws the board with chessground, fetches Wikibooks and evaluations from the browser, and is deployed to GitHub Pages by a workflow.
+
+**Tech Stack:** TypeScript (strict), Vitest, fast-check, chessops, ts-fsrs 6, React 19, Vite 8, Tailwind 4, chessground 9, sql.js 1.17, Dexie 4, vite-plugin-pwa 2, stockfish 19 (lite single-threaded), Playwright 1.65.
+
+**Spec:** `docs/shaping/phase-2.md` (selected shape C + W-B, breadboard, slices V1–V8) and `DIRECTIVES.md` §4, §5.1–5.3, §6, §8, §10, §11, §12.
+
+## Global Constraints
+
+- Defaults: coverage goal 1 in **100**; `minGames` **50** (constant, not a setting); new cards **10** a day; session size **10** due positions; retention **0.9**; ply cap **30**; lesson cap **6** of your moves; Hard threshold **20 s** (≤ 20 s is fast).
+- FSRS: ts-fsrs `generatorParameters({ request_retention, learning_steps: ['1m', '10m'], relearning_steps: ['10m'], enable_fuzz: false, enable_short_term: true })`, default weights.
+- Win probability (Lichess): `50 + 50 × (2 / (1 + e^(−0.00368208 × cp)) − 1)` with `cp` clamped to [−1000, 1000]; mate for the side → 100, against → 0. "Sound" = win probability ≥ best − 4.
+- Review log entry: `{ v: 1, ts, cardKey, move, grade, assisted, flags, source: 'drill' }`; `grade` is `'again' | 'hard' | 'good' | null` (`null` only for introductions); flags used: `introduced`, `slip`. Append-only.
+- `core/src` has no UI, no `node:fs`, no `Date.now()`, no `Math.random()`; time comes in as `now: number` (ms). Position keys only from `positionKey()`.
+- Every data sentence on screen ends with "(from game data)". No AI-written chess text anywhere, including fixtures and test names (D5).
+- Wikibooks requests: `https://en.wikibooks.org/w/api.php` with `origin=*`, header `Api-User-Agent: OpeningTrainer/0.1 (open-source chess opening trainer)`, one request at a time. Credit line: page title, page link, history link, "CC BY-SA 4.0". Stubs (< 300 bytes of wikitext) are skipped.
+- Lichess cloud evaluation: one request at a time; after a 429, no cloud requests for 60 s.
+- No router library; hash routes `#/`, `#/openings`, `#/repertoire`, `#/drill`, `#/settings`, `#/backup`, `#/about`.
+- One commit per task on `phase-2` (from `main` at `6581472`). Messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Run each task's verification and show its output before committing.
+
+## Decisions made in this plan (for the founder's review)
+
+- **Scope of a pick:** from the start, follow the picked line's moves up to your side's first move in the line; from there, every opponent reply above the coverage goal and your accepted move. (White picks cover all of Black's replies; a Black pick of 1.e4 c5 covers nothing after 1.d4.)
+- **Two picks disagree** at one of your positions: the earlier pick wins; the picker preview names the conflict.
+- **Several accepted moves:** all count as correct when drilling; only the first is followed to build the repertoire.
+- **Reach and cycles:** reach is summed layer by layer (ply by ply); a move into a position first reached at an earlier ply is ignored. This removes every cycle; a transposition of a different length keeps only its shortest paths (rare in openings).
+- **Lesson ends** after your move when that position, or the opponent reply that follows on the line, is the end of an ECO line (has a name), or when no reply is above the goal, or at 6 of your moves.
+- **Lessons wait** while their line has a card of yours not yet introduced; lessons don't split unless the daily limit is smaller than the lesson.
+- **A new lesson** is shown move by move (assisted, logged with grade `null` and flag `introduced`), then quizzed unassisted after all of the session's lessons have been shown; that quiz is each card's first graded review.
+- **Session order:** due reviews (in repertoire order), lesson introductions, lesson quizzes, then retries of cards failed this session (not recorded), then learning-step cards that have fallen due.
+- **No fuzz** in FSRS, so intervals are reproducible.
+
+## Review Focus
+
+1. The server may send the bundle already decompressed (`Content-Encoding: gzip`): the loader must check the gzip magic bytes `1f 8b` and accept raw SQLite too. Test in Task 9.
+2. Two picks on the same side that share early moves (e.g. Italian and Ruy Lopez) build one tree without duplicate cards. Test in Task 4.
+3. An import file from another app, an older `v`, or a corrupt JSON must leave the existing data untouched. Test in Task 16.
+4. A position with no evaluation anywhere (bundle, cloud and Stockfish all fail or are offline) still grades Again and shows the neutral "Your move here is X". Test in Task 13.
+5. A card whose accepted move is edited after it was learned keeps its review history (same key) and is drilled on the new move. Test in Task 15.
+
+## File map
+
+```
+packages/core/src/
+  opening-data.ts     OpeningData types, openingDataFromRows(), winPercent(), Side
+  practical.ts        practicalMove()
+  repertoire.ts       buildRepertoire(): reach + cards
+  lessons.ts          splitLessons()
+  reasons.ts          aboutOneIn(), formatEval(), reasonText(), gameDataLine()
+  scheduler.ts        LogEntry, applyEntry(), replay(), isDue(), recall()
+  grading.ts          gradeCorrect(), isSound()
+  runner.ts           item runner (pure reducer)
+  session.ts          buildSession(), learningItems()
+  eco/search.ts       searchEco()
+  index.ts            (modify) exports
+packages/core/scripts/wikibooks-index.ts   builds data/wikibooks/index.json
+packages/core/test/   one *.test.ts per module; opening-fixture.ts; bundle-data.ts
+data/wikibooks/index.json
+apps/web/
+  index.html, vite.config.ts, playwright.config.ts, package.json   (modify)
+  scripts/copy-stockfish.mjs
+  src/main.tsx, App.tsx, routes.ts, clock.ts
+  src/data/bundle.ts, db.ts, repertoire-store.ts, settings.ts, backup.ts
+  src/services/wikibooks.ts, evals.ts, stockfish.ts
+  src/ui/Board.tsx, Home.tsx, Openings.tsx, Repertoire.tsx, MoveEditor.tsx,
+         Drill.tsx, Summary.tsx, Settings.tsx, Backup.tsx, About.tsx, WikibooksPanel.tsx
+  src/*.test.ts       Vitest for the pure web helpers
+  e2e/drill.spec.ts
+.github/workflows/deploy-pages.yml
+```
+
+---
+
+### Task 1: Record the founder's decisions
+
+**Files:**
+- Modify: `DIRECTIVES.md` (header, §5.1, §10)
+- Modify: `CLAUDE.md` (stack: what Phase 2 installs; layout: `data/wikibooks/`, `apps/web` description; commands: `pnpm --filter @opening-trainer/web dev`, `… e2e`)
+- Add: `docs/shaping/phase-2.md`, this plan
+
+- [ ] **Step 1:** `DIRECTIVES.md` → version 1.2, 2026-12-05, "Changes in 1.2: slip button in grading (§5.1); GitHub Pages hosting until Cloudflare (§10); `picks` store (§10)". §5.1: add under the grade table: "**Slip:** after a move that is not accepted, and before the answer is shown, you can say it was a slip (misclick or lapse of attention) and try once more. A correct retry is Hard, a second miss is Again; the entry carries the `slip` flag. A slip does not make later cards in the item Hard (founder, 2026-12-05)." §10 Hosting: "GitHub Pages until the public version; then Cloudflare Pages." §10 Storage: add `picks` (the ECO lines you chose) next to `repertoire` (accepted moves per position).
+- [ ] **Step 2:** Run `pnpm test` → all pass (docs only).
+- [ ] **Step 3: Commit** `docs: Phase 2 shaping, plan and founder decisions (DIRECTIVES 1.2)`
+
+### Task 2: Opening data from the bundle
+
+**Files:** Create `packages/core/src/opening-data.ts`, `packages/core/test/opening-data.test.ts`, `packages/core/test/bundle-data.ts`, `packages/core/test/opening-fixture.ts`. Modify `packages/core/package.json` (devDependency `sql.js@1.17.0`), `src/index.ts`.
+
+**Interfaces — Produces:**
+```ts
+export type Side = 'white' | 'black';
+export interface Evaluation { cp?: number; mate?: number; depth: number } // White's view
+export interface MoveStat { uci: string; san: string; to: PositionKey; games: number; white: number; draws: number; black: number }
+export interface PositionStat { key: PositionKey; games: number; evaluation?: Evaluation; moves: MoveStat[] } // moves: games desc, then uci asc
+export interface OpeningData { meta: Readonly<Record<string, string>>; positions: ReadonlyMap<PositionKey, PositionStat> }
+export type PositionRow = [key: string, games: number, cp: number | null, mate: number | null, depth: number | null];
+export type MoveRow = [from: string, uci: string, san: string, to: string, games: number, white: number, draws: number, black: number];
+export function openingDataFromRows(meta: [string, string][], positions: PositionRow[], moves: MoveRow[]): OpeningData;
+export function winPercent(e: Evaluation, side: Side): number;
+export function sideToMove(key: PositionKey): Side;
+```
+Test helpers (test-only): `loadBundleData(): OpeningData` (reads `data/bundles/2025-09-800-rapid.sqlite.gz` with `node:zlib` + sql.js); `fixtureData(entries: { line: string[]; san: string; games: number; cp?: number; mate?: number }[]): OpeningData` — replays `line` from the start with `keyAfterMoves`, adds the move with its target; `cp`/`mate` set the target position's evaluation (depth 30).
+
+- [ ] **Step 1: Failing tests**
+```ts
+test('win percent follows the Lichess formula', () => {
+  expect(winPercent({ cp: 0, depth: 1 }, 'white')).toBeCloseTo(50, 2);
+  expect(winPercent({ cp: 100, depth: 1 }, 'white')).toBeCloseTo(59.1, 1);
+  expect(winPercent({ cp: 100, depth: 1 }, 'black')).toBeCloseTo(40.9, 1);
+  expect(winPercent({ cp: 2000, depth: 1 }, 'white')).toBeCloseTo(97.54, 2); // clamped to 1000
+  expect(winPercent({ mate: 3, depth: 1 }, 'white')).toBe(100);
+  expect(winPercent({ mate: -2, depth: 1 }, 'white')).toBe(0);
+});
+test('rows become positions with sorted moves; missing depth means no evaluation', ...); // two moves 10 and 30 games → order [30, 10]; row with depth null → evaluation undefined
+test('the committed bundle loads whole', () => {
+  const data = loadBundleData();
+  expect(data.positions.size).toBe(72332);
+  expect([...data.positions.values()].reduce((n, p) => n + p.moves.length, 0)).toBe(110074);
+  const start = data.positions.get(positionKey(Chess.default()))!;
+  expect(start.games).toBe(1271577);
+  expect(start.moves[0]).toMatchObject({ san: 'e4', games: 654408 });
+});
+```
+- [ ] **Step 2:** `pnpm --filter @opening-trainer/core test opening-data` → FAIL (module missing).
+- [ ] **Step 3:** Implement. `sideToMove` reads the key's second field.
+- [ ] **Step 4:** Same command → PASS; `pnpm --filter @opening-trainer/core typecheck` clean.
+- [ ] **Step 5: Commit** `feat(core): opening data from the bundle and win probability`
+
+### Task 3: Practical move
+
+**Files:** Create `packages/core/src/practical.ts`, `test/practical.test.ts`.
+
+**Interfaces — Produces:**
+```ts
+export interface MoveReason { uci: string; san: string; games: number; share: number; evaluation?: Evaluation;
+  rule: 'practical' | 'popular-no-eval' | 'pick' | 'edited' | 'introduced' }
+export function practicalMove(data: OpeningData, key: PositionKey): MoveReason | undefined;
+```
+Rule: among moves whose target has an evaluation, keep those with `winPercent(target, mover) ≥ best − 4`; choose most games, then smaller `uci`. No move with an evaluation → most games (`popular-no-eval`). `share = games / Σ games` of the position.
+
+- [ ] **Step 1: Failing tests** (fixture after 1.e4: c5 500 games cp 30, e5 400 cp 25, Nc6 900 cp 120)
+```ts
+test('most played sound move', () => expect(practicalMove(d, afterE4)).toMatchObject({ san: 'c5', rule: 'practical', share: 500 / 1800 }));
+test('unsound popular move is skipped', ...); // Nc6 (900) is 39.1% for Black vs best 47.7% → excluded
+test('no evaluations: most played', ...);     // same counts, no cp → Nc6, 'popular-no-eval'
+test('equal games: smaller uci wins', ...);
+test('unknown position: undefined', ...);
+```
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5: Commit** `feat(core): Practical move choice`
+
+### Task 4: Repertoire and reach
+
+**Files:** Create `packages/core/src/repertoire.ts`, `test/repertoire.test.ts`, `test/repertoire.property.test.ts`.
+
+**Interfaces — Consumes:** Task 2, Task 3, `EcoGraph` (existing). **Produces:**
+```ts
+export interface Pick { id: number; side: Side; eco: string; name: string; sans: string[] }
+export interface AcceptedEntry { key: PositionKey; moves: string[]; source: 'introduced' | 'edited' } // uci
+export interface RepertoireSettings { coverage: number; minGames: number }
+export interface Card { key: PositionKey; side: Side; accepted: string[]; reason: MoveReason; reach: number; ply: number;
+  path: { uci: string; san: string }[]; name: string; pickId: number }
+export interface Repertoire { cards: ReadonlyMap<PositionKey, Card>; reach: ReadonlyMap<PositionKey, number>;
+  parents: ReadonlyMap<PositionKey, { from: PositionKey; uci: string; san: string }[]>; conflicts: { pickId: number; key: PositionKey; keptPickId: number }[] }
+export function buildRepertoire(data: OpeningData, eco: EcoGraph, picks: readonly Pick[],
+  accepted: ReadonlyMap<PositionKey, AcceptedEntry>, settings: RepertoireSettings): Repertoire;
+```
+Algorithm (per side, picks in `id` order): layers by ply from the start (reach 1) up to ply 30. At your turn: move = `accepted` entry, else the pick's next move while still on the pick's line, else `practicalMove`; no move → no card; the first accepted move carries the full reach to its target. At the opponent's turn: skip if Σ games < `minGames`; before the pick's first move of yours, follow only the line's move (at its frequency); after it, every move, reach × games / Σ. Sum arrivals per position; drop positions below `1 / coverage`; ignore moves into positions first reached at an earlier ply. `path` follows, from each position, the parent with the most reach (ties: smaller uci). `name` = name of the deepest node on `path` (including the card) with `eco.nodes.get(k)?.opening`. White and Black cards are keyed apart only by position (a position belongs to one side: the side to move).
+
+- [ ] **Step 1: Failing tests** (fixtures; `eco` = real graph from `loadVendoredEco()`)
+```ts
+test('opponent replies below the goal are left out', ...); // White pick 1.e4; after 1.e4: c5 600, e5 300, a6 100; coverage 5 → cards: start (1), 1.e4 c5 (0.6), 1.e4 e5 (0.3); no 1.e4 a6 card
+test('a reply needs minGames behind it', ...);            // minGames 2000 > 1000 → only the start card
+test('transpositions add up', ...);                         // 1.d4 Nf6 (0.6) 2.c4 e6 (0.5) and 1.d4 e6 (0.4) 2.c4 Nf6 (1.0) → reach 0.7
+test('a cycle back to the start is ignored', ...);          // 1.Nf3 Nf6 2.Ng1 Ng8 → start reach stays 1
+test('a Black pick covers only its line before your first move', ...); // pick 1.e4 c5 vs 1.e4 0.7 / 1.d4 0.3 → card after 1.e4, none after 1.d4
+test('accepted entries win over picks', ...);               // start accepted ['d2d4'] with pick 1.e4 → repertoire follows 1.d4
+test('the earlier pick wins a conflict and it is reported', ...);
+test('two picks sharing moves give one card per position', ...); // Italian + Ruy Lopez: card after 1.e4 e5 2.Nf3 Nc6 appears once with both continuations below it
+test('cards are named by the deepest ECO line on their path', ...); // card after 1.e4 c5 → 'Sicilian Defense'
+test('real bundle: White after 1.e4 at 1 in 100', ...);     // pick B00 King's Pawn Game; record the card count in the test; it must be between 40 and 90 (F3 prototype: 63)
+```
+Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle, a White pick of 1.e4 or 1.d4 and coverage in [20, 500], every position in `reach` other than the start has reach = Σ over its `parents` of (parent reach × probability of that move), where your move's probability is 1 and an opponent move's is games / Σ; and every card's reach ≥ 1 / coverage.
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well).
+- [ ] **Step 5: Commit** `feat(core): repertoire from picks with reach over transpositions`
+
+### Task 5: Lessons
+
+**Files:** Create `packages/core/src/lessons.ts`, `test/lessons.test.ts`.
+
+**Interfaces — Produces:**
+```ts
+export interface Lesson { id: string; side: Side; name: string; cards: PositionKey[]; reach: number }
+export function splitLessons(rep: Repertoire, nameAt: (key: PositionKey) => string | undefined): Lesson[]; // ordered by reach desc, then id
+```
+A lesson starts at a card with no lesson whose nearest card ancestor on `path` already has one (or the first card), and follows, from each card, the child card with the most reach. It ends after card *c* when the position after *c*'s move or the next position on the line has a name, when no reply is above the goal, or at 6 cards. `id` = `${side}:${firstCardKey}`; `name` = the deepest name met in the lesson, else the first card's `name`.
+
+- [ ] **Step 1: Failing tests** (stub `nameAt`)
+```ts
+test('a lesson stops at a named position', ...);
+test('a lesson stops at six of your moves', ...);   // 9-move line, no names → lessons of 6 and 3
+test('a lesson stops where no reply is above the goal', ...);
+test('side branches become their own lessons, ordered by reach', ...);
+```
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5: Commit** `feat(core): lessons by the §5.3 end rule`
+
+### Task 6: Reasons and game-data lines
+
+**Files:** Create `packages/core/src/reasons.ts`, `test/reasons.test.ts`.
+
+**Interfaces — Produces:**
+```ts
+export function aboutOneIn(reach: number): string;           // N = round(1/reach) below 20, else 2 significant digits
+export function formatEval(e: Evaluation): string;           // White's view, one decimal
+export function bandLabel(meta: OpeningData['meta']): string; // "rapid, 800–999"
+export function reasonText(r: MoveReason, meta: OpeningData['meta']): string;
+export function gameDataLine(data: OpeningData, key: PositionKey, ply: number): string | undefined;
+```
+- [ ] **Step 1: Failing tests**
+```ts
+expect(aboutOneIn(1)).toBe('every game');
+expect(aboutOneIn(0.25)).toBe('about 1 in 4 games');
+expect(aboutOneIn(0.0137)).toBe('about 1 in 73 games');
+expect(aboutOneIn(0.00313)).toBe('about 1 in 320 games');
+expect(formatEval({ cp: 23, depth: 1 })).toBe('+0.2');
+expect(formatEval({ cp: -150, depth: 1 })).toBe('−1.5');
+expect(formatEval({ mate: 3, depth: 1 })).toBe('#3');
+expect(formatEval({ mate: -2, depth: 1 })).toBe('#-2');
+expect(reasonText({ uci: 'c7c5', san: 'c5', games: 500, share: 0.28, evaluation: { cp: 30, depth: 30 }, rule: 'practical' }, meta))
+  .toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
+expect(gameDataLine(d, afterE4, 1)).toBe('Next move at your level: 1…c5 in 28% of games (from game data)');
+```
+`reasonText` for `popular-no-eval` drops the engine part; for `pick` → "From the line you picked: {name}"; for `edited` → "Your choice".
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5: Commit** `feat(core): reasons and data lines labelled "from game data"`
+
+### Task 7: Scheduler (FSRS replay)
+
+**Files:** Create `packages/core/src/scheduler.ts`, `test/scheduler.test.ts`, `test/scheduler.property.test.ts`. Modify `packages/core/package.json` (dependency `ts-fsrs@^6.0.1`).
+
+**Interfaces — Produces:**
+```ts
+export type Grade = 'again' | 'hard' | 'good';
+export interface LogEntry { v: 1; ts: number; cardKey: PositionKey; move: string; grade: Grade | null; assisted: boolean; flags: string[]; source: 'drill' }
+export interface CardState { key: PositionKey; introducedAt: number; fsrs?: import('ts-fsrs').Card }
+export interface SchedulerSettings { retention: number }
+export function applyEntry(states: ReadonlyMap<PositionKey, CardState>, e: LogEntry, s: SchedulerSettings): Map<PositionKey, CardState>;
+export function replay(log: readonly LogEntry[], s: SchedulerSettings): Map<PositionKey, CardState>;
+export function isDue(state: CardState, now: number, s: SchedulerSettings): boolean;
+export function recall(state: CardState, now: number): number | undefined; // undefined before the first grade
+```
+`grade: null` with flag `introduced` creates the state (no FSRS card yet; due at once). The first graded entry starts from `createEmptyCard(introducedAt)`. Due: no FSRS card → due; Learning/Relearning → `now ≥ due`; Review → `recall < retention`. Assisted entries with a grade never occur (runner guarantees); `replay` ignores `assisted: true` entries other than introductions.
+
+- [ ] **Step 1: Failing tests**
+```ts
+test('an introduced card is due before its first grade', ...);
+test('good on a new card waits for the 10-minute step', ...); // intro t0, good t0+60s → not due at +9 min, due at +10 min (from the grade)
+test('again on a review card relearns in 10 minutes', ...);
+test('higher retention gives a shorter review interval', ...); // same log, 0.9 vs 0.95
+```
+Property (fast-check): random logs over 3 keys with increasing `ts` → `replay(log)` deep-equals `log.reduce(applyEntry)`, and `replay(prefix)` then applying the rest equals `replay(log)` for every split point.
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5: Commit** `feat(core): FSRS card state rebuilt from the review log`
+
+### Task 8: Grading and the item runner
+
+**Files:** Create `packages/core/src/grading.ts`, `src/runner.ts`, `test/grading.test.ts`, `test/runner.test.ts`.
+
+**Interfaces — Produces:**
+```ts
+export function gradeCorrect(o: { seconds: number; earlierMissInItem: boolean; afterSlip: boolean }): 'good' | 'hard';
+export function isSound(best: Evaluation, played: Evaluation, mover: Side): boolean;
+export type StepMode = 'auto' | 'check' | 'due' | 'new';
+export interface ItemStep { key: PositionKey; uci: string; san: string; mine: boolean; mode: StepMode; accepted: string[] }
+export interface Item { kind: 'review' | 'lesson-intro' | 'lesson-quiz' | 'retry' | 'learning'; side: Side; steps: ItemStep[]; lessonId?: string }
+export type Effect =
+  | { kind: 'auto'; uci: string } | { kind: 'prompt'; key: PositionKey; mode: StepMode }
+  | { kind: 'show'; key: PositionKey; uci: string }        // introduction: the move to play
+  | { kind: 'ask-slip'; key: PositionKey; played: string } // offer "Slip — try again" / "Show my move"
+  | { kind: 'reveal'; key: PositionKey; played: string; accepted: string[] }
+  | { kind: 'log'; entry: LogEntry } | { kind: 'retry-later'; key: PositionKey } | { kind: 'done' };
+export interface RunnerState { /* item, index, promptAt, missedInItem, slipAt?, awaitingAnswer */ }
+export function startItem(item: Item, now: number): { state: RunnerState; effects: Effect[] };
+export function playMove(s: RunnerState, uci: string, now: number): { state: RunnerState; effects: Effect[] };
+export function answerSlip(s: RunnerState, slip: boolean, now: number): { state: RunnerState; effects: Effect[] };
+```
+Rules: `auto` steps play themselves. `new`: show the move; playing it logs `{ grade: null, assisted: true, flags: ['introduced'] }`, other moves log nothing. `due`: accepted → log `gradeCorrect(...)` (thinking time from the prompt); not accepted → `ask-slip` once per card; slip → prompt again, retry graded with `afterSlip: true`, a second miss → Again with flag `slip`; show → log Again, `reveal`, `retry-later`, set `missedInItem`. `check`: accepted → no log; not accepted → same as `due` but only a miss is logged. After a reveal, the accepted move must be played to continue (not logged). `retry` items log nothing.
+
+- [ ] **Step 1: Failing tests**
+```ts
+expect(gradeCorrect({ seconds: 20, earlierMissInItem: false, afterSlip: false })).toBe('good');
+expect(gradeCorrect({ seconds: 20.1, earlierMissInItem: false, afterSlip: false })).toBe('hard');
+expect(isSound({ cp: 30, depth: 30 }, { cp: 25, depth: 30 }, 'black')).toBe(true);
+expect(isSound({ cp: 25, depth: 30 }, { cp: 120, depth: 30 }, 'black')).toBe(false);
+test('fast correct answers are Good and the check card logs nothing', ...);   // steps A(due) B(check) C(due)
+test('after a miss, later cards in the item are Hard', ...);                  // miss A, show → A again, C fast → hard
+test('a slip then a correct retry is Hard with the slip flag; later cards stay Good', ...);
+test('a slip then a second miss is Again with the slip flag', ...);
+test('a missed check card is logged as Again', ...);
+test('an introduction logs only when the shown move is played', ...);
+test('retry items log nothing', ...);
+```
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5: Commit** `feat(core): grading and the item runner (§5.1 with slips)`
+
+### Task 9: Session builder
+
+**Files:** Create `packages/core/src/session.ts`, `test/session.test.ts`.
+
+**Interfaces — Consumes:** Tasks 4, 5, 7, 8. **Produces:**
+```ts
+export interface SessionSettings { newPerDay: number; sessionSize: number; retention: number }
+export function buildSession(rep: Repertoire, lessons: readonly Lesson[], states: ReadonlyMap<PositionKey, CardState>,
+  log: readonly LogEntry[], s: SessionSettings, now: number, dayStart: number): Item[];
+export function learningItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState>, s: SessionSettings, now: number, exclude: ReadonlySet<PositionKey>): Item[];
+```
+Due reviews: introduced cards with `isDue`, at most `sessionSize`, in repertoire order (side white first, then `path` uci sequence). Items: deepest uncovered due card first; its path is the item; due cards on it are `due` (covered), introduced cards between the first and last due card are `check`, everything before the first due card and everything else is `auto`. Items are then sorted in repertoire order. New: `newPerDay` − introductions since `dayStart`; lessons in order, skipping lessons whose path holds a card of that side not yet introduced; whole lessons while they fit; a lesson larger than the whole daily limit is cut to its first `newPerDay` cards when nothing was introduced today. Each lesson gives a `lesson-intro` item (its cards `new`) and, after all intros, a `lesson-quiz` item (same steps, `due`).
+
+- [ ] **Step 1: Failing tests**
+```ts
+test('due cards on one line make one item', ...);           // A(0) B(2) C(4) on one line, A and C due → one item: A due, B check, C due
+test('a card is asked once per session', ...);              // second line through A: A is auto there
+test('session size caps due positions', ...);              // 3 due, size 2 → two due steps in total
+test('the daily new limit counts today\'s introductions', ...); // 7 introduced today, limit 10, lessons of 2 and 4 → only the 2-card lesson
+test('a lesson waits for the cards on its line', ...);
+test('order: reviews, intros, quizzes', ...);
+test('learning cards that fall due come back as one-card items', ...);
+```
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS; `pnpm --filter @opening-trainer/core test` all green.
+- [ ] **Step 5: Commit** `feat(core): §5.3 session items, daily limit and lessons`
+
+### Task 10 (V1): Live app with the bundle and ECO search
+
+**Files:** Modify `apps/web/package.json` (deps: `@opening-trainer/core: workspace:*`, `chessground@9.2.1`, `chessops@0.15.2`, `sql.js@1.17.0`; dev: `tailwindcss@4.3.5`, `@tailwindcss/vite`, `vitest`, `@types/sql.js`), `vite.config.ts` (`base: process.env.BASE_PATH ?? '/'`, Tailwind plugin), `src/main.tsx`, `src/App.tsx`. Create `src/routes.ts`, `src/data/bundle.ts`, `src/data/bundle.test.ts`, `src/ui/Board.tsx`, `src/ui/Home.tsx`, `src/ui/Openings.tsx`, `packages/core/src/eco/search.ts` (+ test), `.github/workflows/deploy-pages.yml`.
+
+**Interfaces — Produces:**
+```ts
+// core
+export function searchEco(lines: readonly EcoLine[], query: string, limit?: number): EcoLine[]; // case- and accent-insensitive on name; exact ECO code prefix (e.g. "B2"); ranked: code match, then name starts-with, then contains; then fewer moves
+// web
+export function isGzip(bytes: Uint8Array): boolean;            // 1f 8b
+export async function loadBundle(url: string): Promise<OpeningData>; // fetch → (gzip? DecompressionStream) → sql.js (wasm via ?url import) → openingDataFromRows
+export function useHashRoute(): [route: string, go: (r: string) => void];
+```
+The bundle and ECO TSVs are imported with `?url` / `?raw` from the repository (`../../../data/bundles/2025-09-800-rapid.sqlite.gz?url`). `deploy-pages.yml`: on push to `main` and by hand; `pnpm install --frozen-lockfile`, `pnpm test`, `BASE_PATH=/openchess/ pnpm --filter @opening-trainer/web build`, upload `apps/web/dist`, deploy with `actions/deploy-pages` (current majors of each action).
+
+- [ ] **Step 1: Failing tests:** `searchEco` (`'sicilian'` → first result `B20 Sicilian Defense`; `'B2'` → only codes starting B2; accents: `'grunfeld'` finds "Grünfeld"); `isGzip` on `[0x1f,0x8b,…]` and on `SQLite format 3\0`.
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5:** Home shows "Rapid, 800–999, Sep 2025 (from game data)" from the bundle meta; Openings shows the search and the selected line on a board. Check by `pnpm --filter @opening-trainer/web build && pnpm --filter @opening-trainer/web preview` in the Browser pane: search "Sicilian", the line plays on the board; no console errors.
+- [ ] **Step 6: Commit** `feat(web): app shell, bundle loader, ECO search, Pages workflow`
+
+### Task 11 (V2): Repertoire from a pick
+
+**Files:** Modify `apps/web/package.json` (`dexie@4.4.7`). Create `src/data/db.ts`, `src/data/repertoire-store.ts`, `src/data/settings.ts`, `src/ui/Repertoire.tsx`; modify `src/ui/Openings.tsx`.
+
+**Interfaces — Produces:**
+```ts
+export const db: Dexie & { reviewLog: Table<LogEntry & { id?: number }, number>; picks: Table<Pick, number>;
+  repertoire: Table<AcceptedEntry & { ts: number }, PositionKey>; explanations: Table<Explanation, string>; settings: Table<Settings & { id: 'settings' }, string> };
+// stores: reviewLog '++id, ts, cardKey'; picks '++id'; repertoire 'key'; explanations 'title'; settings 'id'
+export interface Settings { coverage: number; newPerDay: number; sessionSize: number; retention: number }
+export interface Explanation { title: string; url: string; historyUrl: string; excerpt: string; lastrevid: number; fetched: number } // filled in Task 14
+export const defaultSettings: Settings; // 100, 10, 10, 0.9
+export async function addPick(p: Omit<Pick, 'id'>): Promise<number>;
+export async function setAccepted(key: PositionKey, moves: string[], source: 'introduced' | 'edited', ts: number): Promise<void>;
+export function useRepertoire(): { data: OpeningData; rep: Repertoire; lessons: Lesson[]; picks: Pick[] } | undefined; // rebuilt when picks, repertoire or settings change (Dexie liveQuery)
+```
+Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" and any conflict ("You already play {san} here ({pick name})"); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with name, accepted SAN, `aboutOneIn(reach)` and `reasonText`.
+
+- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → about 59 cards (record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
+- [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
+
+### Task 12 (V3 + V4): Drill, reviews and the smoke test
+
+**Files:** Create `src/ui/Drill.tsx`, `src/ui/Summary.tsx`, `src/clock.ts`, `apps/web/playwright.config.ts`, `apps/web/e2e/drill.spec.ts`; modify `src/ui/Home.tsx`, `package.json` (dev: `@playwright/test@1.65.2`; script `e2e`).
+
+**Interfaces — Consumes:** `buildSession`, `learningItems`, `startItem`, `playMove`, `answerSlip`, `replay`, `applyEntry`, `setAccepted`. **Produces:** `now(): number` and `localDayStart(now: number): number` in `clock.ts` (the only place the web app reads the time).
+
+Drill: builds the session on entry; runs items through the runner; writes every `log` effect to `reviewLog` and every introduction's accepted moves with `setAccepted(key, accepted, 'introduced')`; board input through chessground (legal moves from chessops); `reveal` shows the accepted move (soft-fail wording comes in Task 13: here "Your move here is X"); reason panel for `new` steps (`aboutOneIn`, lesson name, `reasonText`); progress "N left". At the end: `learningItems` for cards due now; then Summary (reviewed, learned, failed, and "Next card due in N min" from the states). Home: due count and new cards left today.
+
+The founder runs `pnpm --filter @opening-trainer/web exec playwright install chromium` once (a browser download; I won't run it).
+
+- [ ] **Step 1: Write the smoke test** `e2e/drill.spec.ts` (`page.clock.install()`): open `#/openings` → search "Sicilian" → Black → Add → Home shows new cards → Start session → for each shown move, play it on the board (the test reads the target squares from `data-uci` on the prompt) → quiz: play the accepted moves → Summary shows learned cards → `page.clock.fastForward('00:10:00')` → Home shows due cards → Start → answer → Summary.
+- [ ] **Step 2:** `pnpm --filter @opening-trainer/web e2e` → FAIL (screens missing).
+- [ ] **Step 3:** Implement the screens.
+- [ ] **Step 4:** `pnpm --filter @opening-trainer/web e2e` → PASS; `pnpm test` green.
+- [ ] **Step 5:** Add `pnpm exec playwright install --with-deps chromium` and the e2e run to `deploy-pages.yml` before the build.
+- [ ] **Step 6: Commit** `feat(web): drill sessions with lessons, reviews and the smoke test`
+
+### Task 13 (V5): Evaluations and full feedback
+
+**Files:** Modify `apps/web/package.json` (`stockfish@19.0.1`; `predev`/`prebuild`: `node scripts/copy-stockfish.mjs`), `.gitignore` (`apps/web/public/stockfish/`). Create `scripts/copy-stockfish.mjs`, `src/services/evals.ts`, `src/services/stockfish.ts`, `src/services/evals.test.ts`; modify `src/ui/Drill.tsx`.
+
+**Interfaces — Produces:**
+```ts
+export function parseCloudEval(json: unknown, mover: Side): Evaluation | undefined;   // pvs[0].cp | pvs[0].mate, depth; already White's view
+export function parseUciInfo(line: string, mover: Side): Evaluation | undefined;     // "info depth 16 … score cp 31 …" → White's view (negate for Black)
+export async function evaluate(data: OpeningData, key: PositionKey): Promise<Evaluation | undefined>; // bundle → cloud (FEN = key + " 0 1", 60 s pause after 429) → Stockfish `go depth 16`; memory cache
+```
+`copy-stockfish.mjs` copies `stockfish-19-lite-single.js` and `.wasm` into `public/stockfish/`. Drill: `ask-slip` shows "Slip — try again" and "Show my move"; on `reveal`, evaluate the card position and the position after the played move: `isSound` → "OK — but your move here is X", otherwise or when either evaluation is missing → "Your move here is X".
+
+- [ ] **Step 1: Failing tests:** `parseCloudEval({ depth: 40, pvs: [{ cp: 31 }] }, 'black')` → `{ cp: 31, depth: 40 }`; `parseUciInfo('info depth 16 seldepth 20 score cp 31 nodes 1', 'black')` → `{ cp: -31, depth: 16 }`; `parseUciInfo('… score mate -3 …', 'white')` → `{ mate: -3, … }`; 404 body → undefined. Review Focus 4: `evaluate` with fetch rejecting and no worker → `undefined`, and the Drill shows the neutral text (extend the smoke test: play a non-accepted move, choose "Show my move", expect "Your move here is").
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (unit and e2e).
+- [ ] **Step 5:** In the Browser pane: answer a card with a sound move that is not yours → "OK — but your move here is X"; use "Slip — try again" and answer right → the log entry is Hard with `slip`.
+- [ ] **Step 6: Commit** `feat(web): soft fails from bundle, cloud and Stockfish evaluations`
+
+### Task 14 (V6): Wikibooks excerpts
+
+**Files:** Create `packages/core/scripts/wikibooks-index.ts` (dev: `tsx`), `data/wikibooks/index.json`, `packages/core/test/wikibooks-index.test.ts`, `apps/web/src/services/wikibooks.ts`, `src/services/wikibooks.test.ts`, `src/ui/WikibooksPanel.tsx`; modify `Drill.tsx`, `README.md` (credits).
+
+**Interfaces — Produces:**
+```ts
+// data/wikibooks/index.json: { source: "https://en.wikibooks.org/wiki/Chess_Opening_Theory", built: "YYYY-MM-DD", pages: { title: string; key: string; length: number }[] } sorted by key, then title
+export function excerptFrom(extract: string, maxChars?: number): string;   // text after the first "== … ==" heading up to the next heading, trimmed, cut at a sentence end ≤ 1500 chars
+export function pageFor(index: WikibooksIndex, path: PositionKey[]): { page: IndexPage; exact: boolean } | undefined; // last non-stub page on the path (exact when it is the last key)
+export async function explanationFor(index: WikibooksIndex, path: PositionKey[]): Promise<Explanation | undefined>; // `Explanation` from db.ts (Task 11); cached in db.explanations by title; 1 request at a time
+```
+Script: list titles with `generator=allpages&gapprefix=Chess_Opening_Theory/&gapfilterredir=nonredirects&prop=info` (follow `continue`), replay each title's moves with `keyAfterMoves` after stripping `+`/`#`, skip titles that don't replay. Run: `pnpm --filter @opening-trainer/core exec tsx scripts/wikibooks-index.ts > ../../data/wikibooks/index.json`.
+
+- [ ] **Step 1: Failing tests:** core: the committed index has 2,670 pages and 2,667 distinct keys (F5), every key equals `keyAfterMoves` of its title's moves, and every key is in normal form. Web: `excerptFrom` on the 1…c5 text sample (write a short neutral fixture: headings and placeholder sentences, no chess claims) and `pageFor` (stub skipped, nearest ancestor chosen, `exact` flag).
+- [ ] **Steps 2–4:** run the script, then the tests → PASS.
+- [ ] **Step 5:** Panel: excerpt + credit line (title, page link, history link `…&action=history`, "CC BY-SA 4.0"); not exact or no page → "No explanation for this position. Nearest: {title}" plus `gameDataLine` (from game data). Check 1…c5 in the Browser pane.
+- [ ] **Step 6: Commit** `feat: Wikibooks excerpts with credit (index of 2,670 pages)`
+
+### Task 15 (V7): Edit your moves
+
+**Files:** Create `src/ui/MoveEditor.tsx`; modify `src/ui/Repertoire.tsx`; add a smoke-test step.
+
+Move editor: board at the position; the bundle's moves with share at your level, results (W/D/B %) and `formatEval` of the target, labelled "(from game data)"; "Make this my move" → `setAccepted(key, [uci], 'edited')`; "Also accept" adds a move; "Remove" (not the last one). Review Focus 5: extend the smoke test — after learning, change the first card's move, then drill: the card keeps its key (same review history) and accepts only the new move.
+
+- [ ] **Step 1:** Extend `e2e/drill.spec.ts` → FAIL; implement → PASS.
+- [ ] **Step 2:** Browser pane: change a White move and see the cards below it change while learned cards elsewhere stay.
+- [ ] **Step 3: Commit** `feat(web): edit accepted moves`
+
+### Task 16 (V8): Settings, backup, offline, About → Milestone 0
+
+**Files:** Modify `apps/web/package.json` (`vite-plugin-pwa@2.0.0`), `vite.config.ts`. Create `src/ui/Settings.tsx`, `src/ui/Backup.tsx`, `src/ui/About.tsx`, `src/data/backup.ts`, `src/data/backup.test.ts`; modify `README.md`, `CLAUDE.md`.
+
+**Interfaces — Produces:**
+```ts
+export interface Backup { format: 'opening-trainer-backup'; v: 1; exportedAt: number; reviewLog: LogEntry[]; picks: Pick[]; repertoire: (AcceptedEntry & { ts: number })[]; settings: Settings }
+export function parseBackup(text: string): Result<Backup, string>; // rejects other formats, other v, bad JSON, entries without the log fields
+export async function exportAll(): Promise<Blob>;
+export async function importAll(b: Backup): Promise<void>;          // one Dexie transaction: clear and fill reviewLog, picks, repertoire, settings
+```
+PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
+
+- [ ] **Step 1: Failing tests:** `parseBackup` round-trips an export; rejects `{"format":"other"}`, `v: 2`, `"not json"`, a log entry without `cardKey` — and (Review Focus 3) a failed import leaves the tables as they were (unit test with `fake-indexeddb`).
+- [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
+- [ ] **Step 5:** Extend the smoke test: export → clear storage → import → Home shows the same due count; offline (`context.setOffline(true)` after load) → a session still runs.
+- [ ] **Step 6:** Final checks, output shown: `pnpm test`, `pnpm typecheck`, `pnpm build`, `pnpm --filter @opening-trainer/web e2e`, `cd tools/pipeline && .venv/bin/pytest`.
+- [ ] **Step 7:** README status → "Phase 2 — Drill (Milestone 0)"; CLAUDE.md stack/commands updated.
+- [ ] **Step 8: Commit** `feat(web): settings, backup, offline use and licences (Milestone 0)`
+
+After Task 16: ask the founder to fast-forward `main` and push; the founder turns on GitHub Pages (Settings → Pages → Source: GitHub Actions); I watch the deploy and open the live URL in the Browser pane.
