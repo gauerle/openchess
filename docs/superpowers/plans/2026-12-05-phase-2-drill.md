@@ -198,7 +198,7 @@ test('accepted entries win over picks', ...);               // start accepted ['
 test('the earlier pick wins a conflict and it is reported', ...);
 test('two picks sharing moves give one card per position', ...); // Italian + Ruy Lopez: card after 1.e4 e5 2.Nf3 Nc6 appears once with both continuations below it
 test('cards are named by the deepest ECO line on their path', ...); // card after 1.e4 c5 → 'Sicilian Defense'
-test('real bundle: White after 1.e4 at 1 in 100', ...);     // pick B00 King's Pawn Game; record the card count in the test; it must be between 40 and 90 (F3 prototype: 63; built: 64 = the start card + 63)
+test('real bundle: White after 1.e4 at 1 in 100', ...);     // pick B00 King's Pawn Game; record the card count in the test; it must be between 40 and 90 (F3 prototype: 63; built: 64 = the start card + 63; on the rebuilt bundle, evaluation fix e71c155: 67 = the start card + 66)
 ```
 Property test (§14, fast-check, seed from `test/seed.ts`): for the real bundle, a White pick of 1.e4 or 1.d4 or a Black pick of 1.e4 c5, and coverage in [20, 500], every position in `sides[side].reach` other than the start has reach = Σ over its `sides[side].parents` of (parent reach × probability of that move), where your move's probability is 1 and an opponent move's is games / Σ; and every card's reach ≥ 1 / coverage. Also: every followed move from a tree position at ply k into a tree position at ply k+1 is in that position's `parents`, and the followed moves into a position outside the tree (or one that enters it later) sum, per layer, to a reach below the goal.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well).
@@ -478,7 +478,7 @@ export function useRepertoire(): { data: OpeningData; rep: Repertoire; lessons: 
 ```
 Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" (the candidate's cards = card keys in the preview that are not in the current repertoire, not counted by `pickId`) and any conflict of the candidate pick (`Conflict`: "You already play {san} here ({pick name})" with `kept.pickId`, or with the learned move when `kept` is `'accepted'`; `{san}` is the card's `reason.san`); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with name (`''` shows "Starting position"), accepted SAN, `aboutOneIn(reach)` and `reasonText`.
 
-- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count Task 5A recorded at the defaults (record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
+- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count Task 5A recorded at the defaults (49 cards in 25 lessons on the rebuilt bundle, evaluation fix e71c155; record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
 - [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
 
 ### Task 12 (V3 + V4): Drill, reviews and the smoke test

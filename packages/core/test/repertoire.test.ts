@@ -415,8 +415,9 @@ describe('buildRepertoire', () => {
     const rep = buildRepertoire(data, eco, [kingsPawn], none, settings(100));
     const ms = performance.now() - t0;
     console.info(`repertoire for 1.e4 at 1 in 100: ${rep.cards.size} cards in ${ms.toFixed(1)} ms`);
-    // 64 = the start card (1.e4, from the pick) + 63 Practical cards; the F3 prototype reported 63.
-    expect(rep.cards.size).toBe(64);
+    // 67 = the start card (1.e4, from the pick) + 66 Practical cards (rebuilt bundle, evaluation
+    // fix e71c155; 64 before it); the F3 prototype reported 63.
+    expect(rep.cards.size).toBe(67);
     expect(rep.cards.size).toBeGreaterThanOrEqual(40);
     expect(rep.cards.size).toBeLessThanOrEqual(90);
     for (const card of rep.cards.values()) {
@@ -666,25 +667,26 @@ describe('where a line stops (§4.2)', () => {
         for (const card of cards) expect(Math.floor(card.ply / 2) + 1).toBeLessThanOrEqual(stops.depth);
       }
     }
-    // [cards, with stop 'depth', with stop 'advantage']. At 1 in 100 no line reaches your 12th move.
+    // [cards, with stop 'depth', with stop 'advantage'], on the rebuilt bundle (evaluation fix
+    // e71c155). At 1 in 100 no line reaches your 12th move.
     expect(measured).toEqual({
       'white 1.e4': {
-        defaults: [46, 0, 8],
-        'depth 4, advantage off': [43, 18, 0],
-        'depth 4, advantage 60': [36, 10, 8],
-        off: [64, 0, 0],
+        defaults: [62, 0, 4],
+        'depth 4, advantage off': [42, 19, 0],
+        'depth 4, advantage 60': [39, 16, 2],
+        off: [67, 0, 0],
       },
       'white 1.d4': {
-        defaults: [55, 0, 6],
-        'depth 4, advantage off': [45, 14, 0],
-        'depth 4, advantage 60': [42, 11, 5],
-        off: [61, 0, 0],
+        defaults: [59, 0, 2],
+        'depth 4, advantage off': [43, 12, 0],
+        'depth 4, advantage 60': [43, 12, 1],
+        off: [59, 0, 0],
       },
       'black 1.e4 c5': {
-        defaults: [47, 0, 4],
-        'depth 4, advantage off': [37, 12, 0],
-        'depth 4, advantage 60': [37, 8, 4],
-        off: [48, 0, 0],
+        defaults: [49, 0, 2],
+        'depth 4, advantage off': [38, 13, 0],
+        'depth 4, advantage 60': [38, 11, 2],
+        off: [49, 0, 0],
       },
     });
   });

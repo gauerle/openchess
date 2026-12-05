@@ -436,11 +436,11 @@ describe('splitLessons on the committed bundle', () => {
       for (const l of lessons) sizes[l.cards.length - 1]!++;
       return { cards: rep.cards.size, lessons: lessons.length, sizes };
     };
-    // Measured 2026-12-05; sizes[i] = lessons of i + 1 cards.
+    // Measured 2026-12-05 on the rebuilt bundle (evaluation fix e71c155); sizes[i] = lessons of i + 1 cards.
     // At length 6 every one-card lesson ends at a card with no child card: its replies are all
     // below the goal, or its move stops the line.
-    expect(measure(realPicks[0]!)).toEqual({ cards: 46, lessons: 28, sizes: [19, 4, 3, 1, 0, 1] });
-    expect(measure(realPicks[1]!)).toEqual({ cards: 55, lessons: 31, sizes: [15, 11, 4, 0, 0, 1] });
-    expect(measure(realPicks[2]!)).toEqual({ cards: 47, lessons: 25, sizes: [13, 6, 4, 1, 0, 1] });
+    expect(measure(realPicks[0]!)).toEqual({ cards: 62, lessons: 32, sizes: [15, 10, 4, 1, 1, 1] });
+    expect(measure(realPicks[1]!)).toEqual({ cards: 59, lessons: 34, sizes: [18, 11, 3, 1, 0, 1] });
+    expect(measure(realPicks[2]!)).toEqual({ cards: 49, lessons: 25, sizes: [12, 6, 5, 1, 0, 1] });
   });
 });
