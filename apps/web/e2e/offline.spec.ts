@@ -122,8 +122,11 @@ test('a new version waits until "Reload" and never switches under an open page',
     expect(await version(page)).toBe('old');
 
     // Reload activates the new version and reloads the page under it.
+    // The click reloads the page: wait for that load, and treat a check cut off by it as not yet.
+    const reloaded = page.waitForEvent('load');
     await bar.getByRole('button', { name: 'Reload' }).click();
-    await expect.poll(() => version(page), { timeout: 15_000 }).toBe('new');
+    await reloaded;
+    await expect.poll(() => version(page).catch(() => 'reloading'), { timeout: 15_000 }).toBe('new');
     await expect(bar).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible();
     expect(await page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.waiting)).toBe(false);
