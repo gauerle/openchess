@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.9 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.10 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.10:** storage version 1 has five stores; card state is rebuilt from the log; `imports` comes with game import (§10); cards are named by the position before your move, so the drill never hints at the answer (§5.3) (founder, 2026-12-06).
 
 **Changes in 1.9:** until the priority score (Phase 3), the session takes the due cards you are most likely to meet; new lessons are taken whole in order and the first that does not fit ends the day's new material; session items are in Phase 2 (§5.3, §12, §13) (founder, 2026-12-06).
 
@@ -163,7 +165,7 @@ In both cases the drill shows the facts behind it, per reply, from game data: wh
 1. after `lessonLength` of your moves in that lesson (default 6; user setting);
 2. where the line stops: every opponent reply is below the coverage goal, or the repertoire depth or the advantage stop (§4.2) applies.
 
-A lesson follows the most-reached line; side lines start their own lessons. ECO names label lessons (the deepest name on the lesson's line) but do not end them.
+A lesson follows the most-reached line; side lines start their own lessons. ECO names label lessons (the deepest name on the lesson's line) but do not end them. A card is labelled by the deepest ECO name up to its own position, before your move, so the drill never hints at the answer (founder, 2026-12-06).
 
 ### 5.4 Interference (D10)
 Math Academy's approach, as described by Justin Skycak: interference is most likely when similar material is learned **at the same time or one right after the other**; it is reduced by **spacing similar material apart** and **mixing dissimilar material in a session**. Reviews are later mixed across many earlier topics.
@@ -243,7 +245,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | `packages/sim` | Learner simulator: simulated learners (FSRS as "true" memory) to compare scheduling rules |
 | `apps/web` | React + Vite, PWA, Tailwind, `chessground` board, `sql.js` for the bundle, Stockfish WASM on demand |
 | `tools/pipeline` | Python + DuckDB (§9) |
-| Storage (version 1) | IndexedDB through **Dexie**. Stores: `cards`, `reviewLog`, `repertoire` (accepted moves per position), `picks` (the ECO lines you chose), `imports`, `explanations`, `settings` |
+| Storage (version 1) | IndexedDB through **Dexie**. Stores: `reviewLog`, `repertoire` (accepted moves per position), `picks` (the ECO lines you chose), `explanations`, `settings`. No card store: card state is rebuilt from the log. `imports` is added with game import (§7) through a later database version (founder, 2026-12-06) |
 | Review log | Append-only. Each entry: `{ v, ts, cardKey, move, grade, assisted, flags, source }` where `source` is drill or game. Card state is always rebuilt by replaying the log. `v` is the log format version, with written migrations |
 | Backup | Export/import of the review log and repertoire as one file |
 | External calls from the browser | Lichess (games, cloud evaluations), Chess.com (games), Wikibooks (MediaWiki API with `origin=*`). All allow cross-origin requests; one request at a time per service |
