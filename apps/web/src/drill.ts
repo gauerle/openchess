@@ -220,6 +220,12 @@ export interface DrillView {
   order?: string[];
   /** Why a lesson's line ends, and the next lesson in order. */
   lineEnds?: { why: string; next?: string };
+  /**
+   * The position on the board for the Wikibooks panel: the positions from the start to it, the
+   * board's last. Only when the panel may show (`explainable`): never at a prompt where you must
+   * find your own move until it is answered or revealed (DIRECTIVES.md 1.10 §5.3).
+   */
+  explain?: { path: PositionKey[] };
   /** Asked cards left in the session (learning-step cards still to come are not counted). */
   left: number;
   summary?: Summary;
@@ -299,6 +305,8 @@ export class DrillSession {
   private lineEnds?: { why: string; next?: string };
   private summary?: Summary;
   private seq = 0;
+  /** The positions from the start to the one on the board (see `track`). */
+  private path: PositionKey[] = [START];
 
   /** Builds the session at `now` (DIRECTIVES.md §5.3) and starts its first item. */
   constructor(input: DrillInput, now: number) {
@@ -326,7 +334,40 @@ export class DrillSession {
     if (this.order) view.order = this.order;
     if (this.lineEnds) view.lineEnds = this.lineEnds;
     if (this.summary) view.summary = this.summary;
+    if (this.explainable()) view.explain = { path: [...this.path] };
     return view;
+  }
+
+  /**
+   * Whether the position on the board may be explained (Wikibooks excerpt or game-data line):
+   * during an introduction (the move is shown anyway), after a reveal, and where a lesson's line
+   * ends. Not at a `due`, `check` or `follow-up` prompt still to be answered, nor while its move
+   * waits for evaluations or for the slip answer: an excerpt or the most played move could give
+   * the answer away (DIRECTIVES.md 1.10 §5.3). After a correct answer the board is already on the
+   * next prompt.
+   */
+  private explainable(): boolean {
+    if (this.status === 'line-ends') return true;
+    const r = this.runner;
+    const prompt = r && currentPrompt(r);
+    if (this.status !== 'running' || !r || !prompt) return false;
+    return prompt.mode === 'new' || r.revealed;
+  }
+
+  /**
+   * Keeps `path` in step with the board after it moved to `fen`: back to `fen` when it is on the
+   * path already (back on the card, a reveal), the item's line up to `fen` when it is on the line,
+   * else one move on (your move, an auto-played reply off the line).
+   */
+  private track(fen: PositionKey): void {
+    const at = this.path.lastIndexOf(fen);
+    if (at >= 0) {
+      this.path = this.path.slice(0, at + 1);
+      return;
+    }
+    const steps = this.item?.steps ?? [];
+    const onLine = steps.findIndex((st) => st.key === fen);
+    this.path = onLine >= 0 ? steps.slice(0, onLine + 1).map((st) => st.key) : [...this.path, fen];
   }
 
   /**
@@ -376,6 +417,7 @@ export class DrillSession {
     this.clearFeedback();
     this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci), version: this.board.version + 1 };
     delete this.board.arrow;
+    this.track(move.to);
     return [];
   }
 
@@ -474,6 +516,7 @@ export class DrillSession {
     this.clearFeedback();
     this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci), version: this.board.version + 1 };
     delete this.board.arrow;
+    this.track(move.to);
     const index = r.index;
     this.runner = at === now ? result.state : promptShown(result.state, now);
     return this.apply(result.effects, now, index);
@@ -493,18 +536,24 @@ export class DrillSession {
         if (!move) throw new Error(`the move ${effect.uci} does not play from the board`);
         this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci) };
         delete this.board.arrow;
+        this.track(move.to);
         return;
       }
-      case 'line':
+      case 'line': {
         this.board = { ...this.board, fen: effect.key };
         delete this.board.arrow;
         delete this.board.lastMove;
+        // The line's move at the step just answered leads here.
+        const line = (this.item?.steps ?? []).slice(0, index + 1).map((st) => st.key);
+        this.path = [...line, effect.key];
         return;
+      }
       case 'prompt': {
         // Back on the card (after a slip): your missed move is no longer the last move.
         if (this.board.fen !== effect.key) {
           this.board = { ...this.board, fen: effect.key };
           delete this.board.lastMove;
+          this.track(effect.key);
         }
         const step = this.runner?.item.steps[this.runner.index];
         const card = step && this.input.rep.cards.get(step.key);
@@ -526,6 +575,7 @@ export class DrillSession {
       case 'reveal': {
         this.board = { ...this.board, fen: effect.key, arrow: squares(effect.accepted[0] ?? '') };
         delete this.board.lastMove;
+        this.track(effect.key);
         this.reveal = {
           moves: effect.accepted.map((uci) => playFromKey(effect.key, uci)?.san ?? uci),
           sound: this.sound.get(`${effect.key} ${effect.played}`) ?? false,
@@ -608,6 +658,7 @@ export class DrillSession {
     }
     this.item = item;
     this.board = { fen: START, orientation: item.side, version: this.board.version + 1 };
+    this.path = [START];
     const result = startItem(item, now);
     this.runner = result.state;
     for (const effect of result.effects) this.effect(effect, now, 0, writes);

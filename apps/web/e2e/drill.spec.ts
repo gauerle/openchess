@@ -86,11 +86,26 @@ async function runSession(page: Page, known: Map<string, string>): Promise<void>
   throw new Error('the session did not end');
 }
 
+/**
+ * A neutral stand-in for the MediaWiki API (headings and placeholder sentences, never Wikibooks
+ * text): every page answers with the same extract, so the smoke test never reaches Wikibooks.
+ */
+const WIKIBOOKS_EXTRACT = '== Heading one ==\nSentence one. Sentence two.\n\n== Heading two ==\nSentence three.';
+
 test('pick an opening, learn its first lessons, review them ten minutes later', async ({ page, context }) => {
   // Evaluations never reach the network here: the Lichess cloud and the Stockfish files are
   // blocked, so a position the bundle does not evaluate gets no evaluation at all.
   await context.route(/^https:\/\/([a-z]+\.)?lichess\.org\//, (route) => route.abort());
   await context.route(/\/stockfish\//, (route) => route.abort());
+  let wikibooksRequests = 0;
+  await context.route(/^https:\/\/([a-z]+\.)?wikibooks\.org\//, (route) => {
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'Api-User-Agent' };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    wikibooksRequests++;
+    const title = new URL(route.request().url()).searchParams.get('titles') ?? '';
+    const pages = [{ pageid: 1, ns: 0, title, lastrevid: 1, extract: WIKIBOOKS_EXTRACT }];
+    return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ query: { pages } }) });
+  });
   await page.clock.install();
   await page.goto('/#/openings');
 
@@ -104,6 +119,16 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   await expect(page.getByText('10 new cards left today')).toBeVisible();
   await expect(page.getByText('0 cards due')).toBeVisible();
   await page.getByRole('link', { name: 'Start session' }).click();
+
+  // An introduction shows the Wikibooks excerpt of the position on the board, with its credit.
+  await expect(page.getByTestId('prompt')).toHaveAttribute('data-mode', 'new');
+  await expect(page.getByTestId('wikibooks-excerpt')).toHaveText('Sentence one. Sentence two.');
+  await expect(page.getByTestId('wikibooks-credit')).toContainText('CC BY-SA 4.0');
+  await expect(page.getByTestId('wikibooks-credit').getByRole('link', { name: 'history' })).toHaveAttribute(
+    'href',
+    /action=history$/,
+  );
+  expect(wikibooksRequests).toBeGreaterThan(0);
 
   const known = new Map<string, string>();
   await runSession(page, known);
@@ -125,6 +150,9 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   // is no evaluation anywhere, so after the slip offer "Show my move" gives the neutral answer.
   const prompt = page.getByTestId('prompt');
   await expect(prompt).toHaveAttribute('data-mode', 'due');
+  // A review prompt gives no hint (DIRECTIVES.md 1.10): no excerpt and no game-data line until it is answered or revealed.
+  await expect(page.getByTestId('wikibooks')).toHaveCount(0);
+  await expect(page.getByText(/^Next move at your level/)).toHaveCount(0);
   const card = await prompt.getAttribute('data-key');
   const mine = card && known.get(card);
   if (!card || !mine) throw new Error('no move known at the first card');
@@ -132,8 +160,11 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   await playMove(page, miss);
   const played = playFromKey(card as PositionKey, miss)?.san;
   await expect(page.getByText(`${played} is not your move here.`)).toBeVisible();
+  await expect(page.getByTestId('wikibooks')).toHaveCount(0);
   await page.getByRole('button', { name: 'Show my move' }).click();
   await expect(page.getByText(`Your move here is ${playFromKey(card as PositionKey, mine)?.san}`, { exact: true })).toBeVisible();
+  // Revealed: now the card's position is explained.
+  await expect(page.getByTestId('wikibooks-excerpt').or(page.getByText('No explanation for this position.'))).toBeVisible();
 
   await runSession(page, known);
   await expect(page.getByTestId('reviewed')).toHaveText(String(learned));

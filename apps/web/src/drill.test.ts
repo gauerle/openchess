@@ -27,6 +27,7 @@ import { buildView } from './data/repertoire-store';
 import { EvaluationChecks } from './evaluation-checks';
 import { createEvaluator, type SourcedEvaluation } from './services/evals';
 import { createEngine } from './services/stockfish';
+import { explainPosition, type WikibooksIndex } from './services/wikibooks';
 import { defaultSettings, repertoireSettings, type Settings } from './data/settings';
 import {
   DrillSession,
@@ -259,6 +260,70 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.summary).toEqual({ reviewed: 0, learned: 3, failed: 0, nextDue: 'Next card due in 10 min' });
   });
 
+  it('explains the position on the board during an introduction and where the line ends', () => {
+    const inp = input();
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    expect(session.view.explain).toEqual({ path: [k(0)] });
+    session.move('e2e4', ++t);
+    expect(session.view.explain).toEqual({ path: [k(0), k(1), k(2)] });
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    expect(session.view.status).toBe('line-ends');
+    expect(session.view.explain).toEqual({ path: [k(0), k(1), k(2), k(3), k(4), k(5)] });
+    // The quiz asks for your own moves.
+    session.continue(++t);
+    expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
+    expect(session.view.explain).toBeUndefined();
+  });
+
+  it('shows no excerpt or game-data line at an unanswered review prompt, and both after the reveal (DIRECTIVES 1.10)', () => {
+    const page = (title: string, at: PositionKey) => ({ title, key: at, length: 1000 });
+    // Two indexes: one where the card's position has no page, one where it has.
+    const noPage: WikibooksIndex = { source: 's', built: '2026-12-06', pages: [page('Chess Opening Theory/1. e4', k(1))] };
+    const withPage: WikibooksIndex = { ...noPage, pages: [...noPage.pages, page('Chess Opening Theory/1. e4/1...e5', k(2))] };
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const inp = input(log);
+    const session = new DrillSession(inp, t);
+    expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
+    expect(session.view.explain).toBeUndefined();
+    session.move('e2e4', ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    expect(session.view.explain).toBeUndefined();
+
+    // A miss: hidden while it waits for evaluations, at the slip offer and back on the card.
+    expect(session.move('d2d4', ++t)).toEqual([]);
+    expect(session.view).toMatchObject({ checking: true });
+    expect(session.view.explain).toBeUndefined();
+    session.evaluated(session.evaluationRequest?.id ?? -1, new Map(), t);
+    expect(session.view.slip).toEqual({ played: 'd4' });
+    expect(session.view.explain).toBeUndefined();
+    session.answer(true, ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    expect(session.view.explain).toBeUndefined();
+
+    // A second miss after a slip fails the card and reveals the answer: now the card's position is explained.
+    expect(session.move('d2d4', ++t)).toEqual([]);
+    session.evaluated(session.evaluationRequest?.id ?? -1, new Map(), t);
+    expect(session.view.slip).toBeUndefined();
+    expect(session.view.reveal).toEqual({ moves: ['Nf3'], sound: false });
+    const explain = session.view.explain;
+    expect(explain).toEqual({ path: [k(0), k(1), k(2)] });
+    const path = explain?.path ?? [];
+    expect(explainPosition(noPage, inp.data, path)).toEqual({
+      kind: 'none',
+      nearest: noPage.pages[0],
+      gameData: 'Next move at your level: 2.Nf3 in 90% of games (from game data)',
+    });
+    expect(explainPosition(withPage, inp.data, path)).toMatchObject({ kind: 'page', page: withPage.pages[1] });
+
+    // Your move after the reveal: on to the next card, hidden again.
+    session.move('g1f3', ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(4), mode: 'due' });
+    expect(session.view.explain).toBeUndefined();
+  });
+
   it('keeps the card states equal to a replay of the log', () => {
     const inp = input();
     let t = T0;
@@ -306,6 +371,8 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     // 2…Nc6 played itself; the drill asks for the skipped 3.Nf3 off the line.
     expect(view.board.fen).toBe(offLine);
     expect(view.prompt).toMatchObject({ key: offLine, mode: 'follow-up' });
+    // The skipped move is still yours to find: the Wikibooks panel stays hidden.
+    expect(view.explain).toBeUndefined();
     const writes = session.move('g1f3', ++t);
     expect(logs(writes).map((e) => [e.cardKey, e.grade, e.flags])).toEqual([[k(2), 'good', ['order']]]);
     // The quiz item ends at 3.Bc4, which is not graded this time.

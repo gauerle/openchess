@@ -16,6 +16,7 @@ import { evaluator } from '../services/evals';
 import { Board } from './Board';
 import { errorMessage } from './error-message';
 import { Summary } from './Summary';
+import { WikibooksPanel } from './WikibooksPanel';
 
 interface DrillProps {
   data: OpeningData;
@@ -147,21 +148,26 @@ function DrillScreen({ view, log }: DrillScreenProps) {
           />
         )}
       </div>
-      <div className="space-y-4" aria-live="polite">
-        {stopped ? (
-          <p role="alert" className="text-red-700">
-            Could not save your answer: {saveError ?? 'unknown error'}. Reload to continue.
-          </p>
-        ) : (
-          <>
-            <p className="text-sm text-stone-600">{v.left} left</p>
-            <Panel
-              view={v}
-              onSlip={(slip) => run.current(() => session.answer(slip, now()))}
-              onContinue={() => run.current(() => session.continue(now()))}
-            />
-          </>
-        )}
+      <div className="space-y-4">
+        <div className="space-y-4" aria-live="polite">
+          {stopped ? (
+            <p role="alert" className="text-red-700">
+              Could not save your answer: {saveError ?? 'unknown error'}. Reload to continue.
+            </p>
+          ) : (
+            <>
+              <p className="text-sm text-stone-600">{v.left} left</p>
+              <Panel
+                view={v}
+                onSlip={(slip) => run.current(() => session.answer(slip, now()))}
+                onContinue={() => run.current(() => session.continue(now()))}
+              />
+            </>
+          )}
+        </div>
+        {/* Outside the live region: an excerpt is too long to announce on every move. Hidden at a
+            prompt still to be answered (DIRECTIVES.md 1.10 §5.3), see `DrillView.explain`. */}
+        {!stopped && v.explain && <WikibooksPanel data={view.data} path={v.explain.path} />}
       </div>
     </section>
   );

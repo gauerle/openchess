@@ -12,6 +12,7 @@ An open-source chess opening trainer that tells you what to study next, when to 
 | `apps/web` | React + Vite app (empty for now) |
 | `tools/pipeline` | Python + DuckDB pipeline that builds the data bundles (see its README) |
 | `data/bundles` | Built data bundles |
+| `data/wikibooks` | Index of the Wikibooks "Chess Opening Theory" pages: title, position, length |
 | `fixtures/` | Golden test cases shared by `core` and the pipeline |
 | `docs/` | Shaping documents and implementation plans |
 
@@ -35,3 +36,7 @@ ECO opening names: [lichess-org/chess-openings](https://github.com/lichess-org/c
 Move statistics and evaluations: Lichess's [games](https://huggingface.co/datasets/Lichess/standard-chess-games) and [evaluations](https://huggingface.co/datasets/Lichess/chess-position-evaluations) datasets, CC0.
 
 Thanks to Lichess and its contributors.
+
+## Credits
+
+Opening explanations: excerpts from the Wikibooks book [Chess Opening Theory](https://en.wikibooks.org/wiki/Chess_Opening_Theory) by its contributors, licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The app fetches each excerpt live from Wikibooks and shows it with the page title, a link to the page, a link to its history (the authors) and the licence. The repository keeps only an index of page titles, positions and wikitext lengths (`data/wikibooks/index.json`), refreshed by hand with `pnpm --filter @opening-trainer/core wikibooks-index`.
