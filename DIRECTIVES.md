@@ -4,7 +4,7 @@ Version 1.11 · 2026-12-06 · Status: approved for version 1 (personal test buil
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
 
-**Changes in 1.11:** the move-order facts list only the replies above your coverage goal, then a count of the rarer ones; each engine number in them names its source (bundle, Lichess cloud or Stockfish); missing the skipped move gets the soft-fail wording when the move played instead is sound (§5.1) (founder, 2026-12-06).
+**Changes in 1.11:** the move-order facts list only the replies above your coverage goal, then a count of the rarer ones; each engine number in them names its source (bundle, Lichess cloud, Stockfish, or checkmate/stalemate by the rules); missing the skipped move gets the soft-fail wording when the move played instead is sound (§5.1) (founder, 2026-12-06).
 
 **Changes in 1.10:** storage version 1 has five stores; card state is rebuilt from the log; `imports` comes with game import (§10); cards are named by the position before your move, so the drill never hints at the answer (§5.3) (founder, 2026-12-06).
 
@@ -134,7 +134,7 @@ Existing tools each solve part of the problem:
 
 In both cases the drill shows the facts behind it, per reply, from game data: which replies lead back to your line and which leave it, with their shares at your rating and the engine evaluation of both orders (for example "After 2…Nc6 (61% at your level) you are back in your line; after 2…d5 (24%) the game leaves it"). It never writes a reason such as tempo or threats (D5); the numbers show it (founder, 2026-12-05).
 
-The list holds only the replies played at least as often as your coverage goal (the replies that become cards), most played first, then one line "{n} rarer replies (from game data)" when there are others. Each engine number names where it came from: "(from game data)" for the bundle, "(Lichess cloud)" or "(Stockfish)" otherwise, for example "Engine: +0.2 after 1…e5 (Lichess cloud), +0.3 after 1…c5 (from game data)"; a position with no evaluation anywhere is left out (founder, 2026-12-06).
+The list holds only the replies played at least as often as your coverage goal (the replies that become cards), most played first, then one line "{n} rarer replies (from game data)" when there are others. Each engine number names where it came from: "(from game data)" for the bundle, "(Lichess cloud)" or "(Stockfish)" otherwise, and "(checkmate)" or "(stalemate)" for a finished position outside the bundle, scored by the rules, for example "Engine: +0.2 after 1…e5 (Lichess cloud), +0.3 after 1…c5 (from game data)"; a position with no evaluation anywhere is left out (founder, 2026-12-06).
 
 "Sound" = within 4% win probability of the engine's best (Lichess's win-probability formula).
 
