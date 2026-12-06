@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.8 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.9 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.9:** until the priority score (Phase 3), the session takes the due cards you are most likely to meet; new lessons are taken whole in order and the first that does not fit ends the day's new material; session items are in Phase 2 (§5.3, §12, §13) (founder, 2026-12-06).
 
 **Changes in 1.8:** move order: after another sound order and the most played reply, the drill asks for the move you skipped; playing it rejoins the line and is that card's review; "sound" means within 4% of the engine's best everywhere; when the order matters, the slip offer still comes before the answer (§5.1) (founder, 2026-12-06).
 
@@ -146,7 +148,9 @@ In both cases the drill shows the facts behind it, per reply, from game data: wh
 **Session order**
 1. **Due reviews**, ranked by **priority = reach probability × (1 − recall probability) × boost**, presented in repertoire order.
 2. **Compression:** prefer lines that pass through the most due cards. A card counts as due when its recall probability will be below `requestRetention` by the end of your local day (§5.2).
-3. **New material**, ranked by reach probability, within the daily limit, subject to the interference rule (§5.4).
+3. **New material**, ranked by reach probability, within the daily limit, subject to the interference rule (§5.4). Lessons are taken whole, in order; the first lesson that does not fit what is left of the daily limit ends the day's new material (smaller lessons further down wait) (founder, 2026-12-06).
+
+**Until the priority score (Phase 3):** when more cards are due than the session size, the session takes the due cards with the highest reach (ties in repertoire order) and presents them in repertoire order (founder, 2026-12-06).
 
 **Boost from your games** = 1 + min(2, 0.5 × smoothed count of times you left prep at that position), with game weights halving every 60 days.
 
@@ -267,7 +271,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 ### Rest of version 1
 - Onboarding: Lichess and/or Chess.com username → import recent games → show what you play and what you face → pick openings (1 White, 1–2 Black).
 - Full bundles per rating band and time control; "my move" preference.
-- Priority score, compression, session items, accuracy check.
+- Priority score, compression, accuracy check (session items moved to Phase 2, shaping Q4).
 - Private import of Lichess studies, PGNs and Chessbook exports.
 - Openings report and the boost from your games.
 - Interference: similarity score, spacing, similarity flag, confusion flag.
@@ -285,7 +289,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | 0. Foundations | Repository, licence, `core` skeleton with tests, position keys, ECO tree loaded |
 | 1. Small bundle | First small bundle from the pipeline (one month, one band, one time control) |
 | 2. Drill | Repertoire from ECO + bundle; drill screen; grades; learning steps; Wikibooks excerpts → **Milestone 0: daily use starts** |
-| 3. Queue | Session items, priority score, compression, limits, accuracy check, reasons shown |
+| 3. Queue | Priority score, compression, limits, accuracy check, reasons shown (session items are in Phase 2) |
 | 4. Your games | Lichess/Chess.com import, deviations, openings report, boost |
 | 5. Explanations | Private study/PGN/Chessbook import; Wikibooks mapping improvements |
 | 6. Full data | Bundles for all rating bands and time controls; "my move" preference |
