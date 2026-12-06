@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.16 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.17 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.17:** after the review of the fixes before Milestone 0: removing a pick switches the learned moves that came only from it to the remaining picks' moves, never a move you chose yourself (§4.2); a card shown with a changed move is not asked again in that session and stays due for the next one (§5.3) (founder, 2026-12-06).
 
 **Changes in 1.16:** after the whole-branch review of Phase 2: a pick can be removed (asks first when learned cards drop); a learned card whose move you change is shown once with the new move, without resetting its schedule; the app asks the browser to keep its storage and shows the last export date; percentages from fewer than `minGames` games say so; Phase 3 starts with the learner simulator, which first compares the "due today" rule (a card missed in a quiz came back in every session that day), and brings Progress (§5.5). Wording brought in line with the code: reach keeps the first ply a position is reached (§4.3); the fallback below `minGames` comes with several bands (Phase 6); stubs are measured in wikitext bytes (§6); FSRS personalisation is Phase 8 (§4, §5, §6, §10, §13) (founder, 2026-12-06).
 
@@ -103,7 +105,7 @@ Existing tools each solve part of the problem:
     **Book first:** a line never stops at advantage while the position after your move still has ECO theory after it (the ECO data continues from it). The main line of the opening is covered first; once the book ends, each common reply gets its own sequence until the advantage stop or the depth limit. Theory is matched by position, so any move order into it counts.
     A checkmate you deliver always stops a line, whether or not a fitted curve exists for the bundle. The decision belongs to the position, so every move order that reaches it gets the same answer.
   - **When a line stops,** the app says why, with the numbers ("from game data"), and points to the next variation to train: the next lesson in order, or in the line builder the nearest branch of yours still open.
-- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06). The same applies when a change of settings (coverage goal, depth, advantage stop) would drop learned cards (1.15), and when you remove a pick, which the Repertoire screen allows (1.16). A learned card whose accepted move you change is shown once with its new move in the next session (assisted, like a lesson step), without resetting its schedule (1.16).
+- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06). The same applies when a change of settings (coverage goal, depth, advantage stop) would drop learned cards (1.15), and when you remove a pick, which the Repertoire screen allows (1.16). A learned card whose accepted move you change is shown once with its new move in the next session (assisted, like a lesson step), without resetting its schedule (1.16). When you remove a pick, a learned move that came from its line (an introduced move, never one you chose yourself) gives way where a remaining pick's line plays a different move at that position: the card takes the move of the first remaining pick, keeps its history, and is shown once with it; the drop count is taken after the switch (founder, 2026-12-06) (1.17).
 
 ### 4.3 Reach probability
 - Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position at the first ply it can be reached (transpositions of the same length get their extra weight; a longer path into a position already reached earlier is ignored, which removes every cycle; rare in openings) (1.16).
@@ -167,6 +169,8 @@ The list holds only the replies played at least as often as your coverage goal (
 3. **New material**, ranked by reach probability, within the daily limit, subject to the interference rule (§5.4). Lessons are taken whole, in order; the first lesson that does not fit what is left of the daily limit ends the day's new material (smaller lessons further down wait) (founder, 2026-12-06).
 
 **Until the priority score (Phase 3):** when more cards are due than the session size, the session takes the due cards with the highest reach (ties in repertoire order) and presents them in repertoire order (founder, 2026-12-06).
+
+**A card shown with a changed move** (§4.2) is not asked again in the session that shows it: not as a due review and not as a learning step; on other lines it is played for you without credit. Showing it leaves its schedule unchanged, so it stays due and the next session asks it (founder, 2026-12-06) (1.17).
 
 **Boost from your games** = 1 + min(2, 0.5 × smoothed count of times you left prep at that position), with game weights halving every 60 days.
 
