@@ -212,23 +212,19 @@ describe('item runner', () => {
 // White: 1.e4 e5 2.Be2 Be7 3.Bd3 Bd6 4.Nf3. 2.Bd3 Bd6 gives the same key as 3.Bd3 Bd6 in the line.
 const order = lineSteps('white', ['e4', 'e5', 'Be2', 'Be7', 'Bd3', 'Bd6', 'Nf3'], { 2: 'due', 4: 'due', 6: 'due' });
 const [, , oA, , oC, , oD] = order as ItemStep[] as [ItemStep, ItemStep, ItemStep, ItemStep, ItemStep, ItemStep, ItemStep];
-const laterSteps = [
-  { index: 4, key: oC.key },
-  { index: 6, key: oD.key },
-];
 const afterBd3 = ['e4', 'e5', 'Bd3'];
 
 describe('orderResult', () => {
-  test('orderResult lists replies by games with their shares and backInLine', () => {
+  test('orderResult lists replies by games with their shares and how each leads back', () => {
     const data = fixtureData([
       { line: afterBd3, san: 'Nc6', games: 30 },
       { line: afterBd3, san: 'Bd6', games: 60 },
       { line: afterBd3, san: 'Nf6', games: 10 },
     ]);
-    expect(orderResult(data, oA.key, 'f1d3', laterSteps, true)).toEqual({
+    expect(orderResult(data, order, 2, 'f1d3', true)).toEqual({
       sound: true,
       replies: [
-        { uci: 'f8d6', san: 'Bd6', share: 0.6, backInLine: true },
+        { uci: 'f8d6', san: 'Bd6', share: 0.6, backInLine: true, rejoin: 'direct' },
         { uci: 'b8c6', san: 'Nc6', share: 0.3, backInLine: false },
         { uci: 'g8f6', san: 'Nf6', share: 0.1, backInLine: false },
       ],
@@ -241,18 +237,18 @@ describe('orderResult', () => {
       { line: afterBd3, san: 'Nc6', games: 60 },
       { line: afterBd3, san: 'Bd6', games: 40 },
     ]);
-    expect(orderResult(data, oA.key, 'f1d3', laterSteps, true)).toEqual({
+    expect(orderResult(data, order, 2, 'f1d3', true)).toEqual({
       sound: true,
       replies: [
         { uci: 'b8c6', san: 'Nc6', share: 0.6, backInLine: false },
-        { uci: 'f8d6', san: 'Bd6', share: 0.4, backInLine: true },
+        { uci: 'f8d6', san: 'Bd6', share: 0.4, backInLine: true, rejoin: 'direct' },
       ],
     });
   });
 
   test('a position after the move with no data has no replies', () => {
     const data = fixtureData([{ line: afterBd3, san: 'Nc6', games: 60 }]);
-    expect(orderResult(data, oA.key, 'b1c3', laterSteps, false)).toEqual({ sound: false, replies: [] });
+    expect(orderResult(data, order, 2, 'b1c3', false)).toEqual({ sound: false, replies: [] });
   });
 });
 
@@ -267,9 +263,9 @@ describe('item runner: move order', () => {
   ]);
   const item: Item = { kind: 'review', side: 'white', steps: order };
 
-  test('order does not matter: the most played reply reaches a later step', () => {
+  test('order does not matter, direct: the most played reply reaches a later step', () => {
     const start = startItem(item, t0);
-    const result = orderResult(hitData, oA.key, 'f1d3', laterSteps, true);
+    const result = orderResult(hitData, order, 2, 'f1d3', true);
     const played = playMove(start.state, 'f1d3', t0 + 5 * SECOND, result);
     expect(played.effects).toEqual([
       { kind: 'log', entry: graded(t0 + 5 * SECOND, oA.key, 'f1d3', 'good', ['order']) },
@@ -284,7 +280,7 @@ describe('item runner: move order', () => {
 
   test('order matters: the most played reply leaves the line', () => {
     const start = startItem(item, t0);
-    const result = orderResult(leaveData, oA.key, 'f1d3', laterSteps, true);
+    const result = orderResult(leaveData, order, 2, 'f1d3', true);
     expect(result.replies.map((r) => [r.san, r.backInLine])).toEqual([
       ['Nc6', false],
       ['Bd6', true],
@@ -309,7 +305,7 @@ describe('item runner: move order', () => {
 
   test('an unsound other move gets no order check', () => {
     const start = startItem(item, t0);
-    const result = orderResult(hitData, oA.key, 'f1d3', laterSteps, false);
+    const result = orderResult(hitData, order, 2, 'f1d3', false);
     const played = playMove(start.state, 'f1d3', t0 + 5 * SECOND, result);
     expect(played.effects).toEqual([{ kind: 'ask-slip', key: oA.key, played: 'f1d3' }]);
   });
@@ -317,10 +313,111 @@ describe('item runner: move order', () => {
   test('a check card whose order does not matter logs nothing', () => {
     const steps = order.map((st, i) => (i === 2 ? { ...st, mode: 'check' as const } : st));
     const start = startItem({ kind: 'review', side: 'white', steps }, t0);
-    const result = orderResult(hitData, oA.key, 'f1d3', laterSteps, true);
+    const result = orderResult(hitData, order, 2, 'f1d3', true);
     const played = playMove(start.state, 'f1d3', t0 + 5 * SECOND, result);
     expect(logs(played.effects)).toEqual([]);
     expect(played.effects.at(-1)).toEqual({ kind: 'prompt', key: oD.key, mode: 'due' });
+  });
+});
+
+// DIRECTIVES §5.1 example: line 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3; you play 2.Bc4, the most played
+// reply is 2…Nc6, and 3.Nf3 there gives the line's position after 3.Bc4.
+const example = lineSteps('white', ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'c3'], { 2: 'due', 4: 'due', 6: 'due' });
+const [, , eNf3, , eBc4, eBc5, eC3] = example as [ItemStep, ItemStep, ItemStep, ItemStep, ItemStep, ItemStep, ItemStep];
+const afterBc4 = ['e4', 'e5', 'Bc4'];
+const exampleData = fixtureData([
+  { line: afterBc4, san: 'Nc6', games: 61 },
+  { line: afterBc4, san: 'Nf6', games: 39 },
+]);
+const offLine = lineSteps('white', ['e4', 'e5', 'Bc4', 'Nc6', 'Nf3'], {})[4]!.key;
+
+describe('move order: you play the skipped move', () => {
+  const item: Item = { kind: 'review', side: 'white', steps: example };
+
+  test('orderResult finds the follow-up: the skipped move after the most played reply rejoins the line', () => {
+    expect(orderResult(exampleData, example, 2, 'f1c4', true)).toEqual({
+      sound: true,
+      replies: [
+        { uci: 'b8c6', san: 'Nc6', share: 0.61, backInLine: true, rejoin: 'follow-up' },
+        { uci: 'g8f6', san: 'Nf6', share: 0.39, backInLine: false },
+      ],
+      hit: { reply: 'b8c6', index: 4, followUp: { key: offLine, uci: eNf3.uci } },
+    });
+  });
+
+  test('the skipped move played at the follow-up is the card\'s review, timed from the follow-up prompt', () => {
+    const start = startItem(item, t0);
+    const result = orderResult(exampleData, example, 2, 'f1c4', true);
+    const played = playMove(start.state, 'f1c4', t0 + 30 * SECOND, result);
+    expect(played.effects).toEqual([
+      { kind: 'order', key: eNf3.key, played: 'f1c4', matters: false, replies: result.replies },
+      { kind: 'auto', uci: 'b8c6' },
+      { kind: 'prompt', key: offLine, mode: 'follow-up' },
+    ]);
+
+    const followUp = playMove(played.state, eNf3.uci, t0 + 35 * SECOND);
+    expect(followUp.effects).toEqual([
+      { kind: 'log', entry: graded(t0 + 35 * SECOND, eNf3.key, eNf3.uci, 'good', ['order']) },
+      { kind: 'auto', uci: eBc5.uci },
+      { kind: 'prompt', key: eC3.key, mode: 'due' },
+    ]);
+    // The 3.Bc4 card, covered on the way, is not graded; the next card is graded as usual.
+    const last = playMove(followUp.state, eC3.uci, t0 + 38 * SECOND);
+    expect(logs(last.effects)).toEqual([graded(t0 + 38 * SECOND, eC3.key, eC3.uci, 'good')]);
+    expect(logs([...played.effects, ...followUp.effects, ...last.effects]).some((e) => e.cardKey === eBc4.key)).toBe(false);
+  });
+
+  test('a slow follow-up is Hard', () => {
+    const start = startItem(item, t0);
+    const result = orderResult(exampleData, example, 2, 'f1c4', true);
+    const played = playMove(start.state, 'f1c4', t0 + 2 * SECOND, result);
+    const followUp = playMove(played.state, eNf3.uci, t0 + 30 * SECOND);
+    expect(logs(followUp.effects)).toEqual([graded(t0 + 30 * SECOND, eNf3.key, eNf3.uci, 'hard', ['order'])]);
+  });
+
+  test('another move at the follow-up is Again for the card, shows the skipped move, then rejoins the line', () => {
+    const start = startItem(item, t0);
+    const result = orderResult(exampleData, example, 2, 'f1c4', true);
+    const played = playMove(start.state, 'f1c4', t0 + 2 * SECOND, result);
+
+    const wrong = playMove(played.state, 'd2d3', t0 + 4 * SECOND);
+    expect(wrong.effects).toEqual([
+      { kind: 'log', entry: graded(t0 + 4 * SECOND, eNf3.key, 'd2d3', 'again', ['order']) },
+      { kind: 'reveal', key: offLine, played: 'd2d3', accepted: [eNf3.uci] },
+      { kind: 'retry-later', key: eNf3.key },
+    ]);
+    // No slip offer; after the reveal only the skipped move goes on, and it is not logged.
+    expect(answerSlip(wrong.state, true, t0 + 5 * SECOND).effects).toEqual([]);
+    expect(playMove(wrong.state, 'b1c3', t0 + 5 * SECOND).effects).toEqual([]);
+    const rejoin = playMove(wrong.state, eNf3.uci, t0 + 6 * SECOND);
+    expect(rejoin.effects).toEqual([
+      { kind: 'auto', uci: eBc5.uci },
+      { kind: 'prompt', key: eC3.key, mode: 'due' },
+    ]);
+    // The miss makes the next card Hard.
+    const last = playMove(rejoin.state, eC3.uci, t0 + 8 * SECOND);
+    expect(logs(last.effects)).toEqual([graded(t0 + 8 * SECOND, eC3.key, eC3.uci, 'hard')]);
+  });
+
+  test('a follow-up after a slip is Hard with the slip and order flags', () => {
+    const start = startItem(item, t0);
+    const miss = playMove(start.state, 'a2a3', t0 + SECOND);
+    const slip = answerSlip(miss.state, true, t0 + 2 * SECOND);
+    const result = orderResult(exampleData, example, 2, 'f1c4', true);
+    const played = playMove(slip.state, 'f1c4', t0 + 3 * SECOND, result);
+    const followUp = playMove(played.state, eNf3.uci, t0 + 4 * SECOND);
+    expect(logs(followUp.effects)).toEqual([graded(t0 + 4 * SECOND, eNf3.key, eNf3.uci, 'hard', ['slip', 'order'])]);
+  });
+
+  test('a check card logs nothing for a right follow-up and Again for a wrong one', () => {
+    const steps = example.map((st, i) => (i === 2 ? { ...st, mode: 'check' as const } : st));
+    const result = orderResult(exampleData, steps, 2, 'f1c4', true);
+    const start = startItem({ kind: 'review', side: 'white', steps }, t0);
+    const played = playMove(start.state, 'f1c4', t0 + SECOND, result);
+    expect(logs(playMove(played.state, eNf3.uci, t0 + 2 * SECOND).effects)).toEqual([]);
+    expect(logs(playMove(played.state, 'd2d3', t0 + 2 * SECOND).effects)).toEqual([
+      graded(t0 + 2 * SECOND, eNf3.key, 'd2d3', 'again', ['order']),
+    ]);
   });
 });
 

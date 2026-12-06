@@ -35,8 +35,11 @@ export interface Item {
 export type Effect =
   /** Play this move on the board (an auto step, or the reply after a move order that does not matter). */
   | { kind: 'auto'; uci: string }
-  /** Wait for your move at `key`. */
-  | { kind: 'prompt'; key: PositionKey; mode: StepMode }
+  /**
+   * Wait for your move at `key`. Mode `follow-up`: the move you skipped, asked for off the line
+   * after a move order that does not matter (DIRECTIVES 1.8 §5.1).
+   */
+  | { kind: 'prompt'; key: PositionKey; mode: StepMode | 'follow-up' }
   /** Introduction: the move to play (follows the `prompt` of a `new` step). */
   | { kind: 'show'; key: PositionKey; uci: string }
   /** Offer "Slip — try again" / "Show my move"; answer with `answerSlip`. */
@@ -57,47 +60,80 @@ export interface OrderReply {
   san: string;
   /** The reply's in-band games over all in-band games from the position, in [0, 1]. */
   share: number;
-  /** The reply reaches the position of a later step of yours in this item. */
+  /** The reply leads back to your line in this item (`rejoin` says how). */
   backInLine: boolean;
+  /**
+   * How it leads back: `direct` when the reply reaches a later step of yours; `follow-up` when
+   * the move you skipped (the line's move at the current step), played after the reply, gives the
+   * position after your move at a later step. Absent when the reply leaves the line.
+   */
+  rejoin?: 'direct' | 'follow-up';
+}
+
+/** Where the most played reply leads back to your line (DIRECTIVES 1.8 §5.1). */
+export interface OrderHit {
+  /** The most played reply (standard UCI), auto-played. */
+  reply: string;
+  /**
+   * The later step of yours it rejoins: direct, the item goes on at this step; with a follow-up,
+   * the item goes on after this step's move.
+   */
+  index: number;
+  /** The move you skipped, asked for at `key` (the position after the reply, off the line). */
+  followUp?: { key: PositionKey; uci: string };
 }
 
 /**
- * The move-order check for a move that is not accepted (DIRECTIVES §5.1), worked out by the
+ * The move-order check for a move that is not accepted (DIRECTIVES 1.8 §5.1), worked out by the
  * caller before `playMove`: `sound` as the caller judged it, the replies most games first, and
- * `hit` when the most played reply reaches a later step of yours (`index` is that step).
+ * `hit` when the most played reply leads back to the line.
  */
 export interface OrderResult {
   sound: boolean;
   replies: OrderReply[];
-  hit?: { reply: string; index: number };
+  hit?: OrderHit;
 }
 
 /**
- * The replies in the bundle from the position after `played` at `from`, with their shares and
- * whether each reaches one of `laterSteps` (your later steps in the item); `hit` when the most
- * played one does (the first matching step). No replies when the move is illegal or the position
- * after it is not in the data. `sound` is passed through.
+ * The replies in the bundle from the position after `played` at step `index` of `steps` (an
+ * item's line), with their shares and whether each leads back to a later step of yours: directly,
+ * or by the line's move at `index` played after it (a direct way back is taken first, then the
+ * earliest step). `hit` when the most played reply leads back. No replies when the move is
+ * illegal or the position after it is not in the data. `sound` is passed through.
  */
 export function orderResult(
   data: OpeningData,
-  from: PositionKey,
+  steps: readonly ItemStep[],
+  index: number,
   played: string,
-  laterSteps: readonly { index: number; key: PositionKey }[],
   sound: boolean,
 ): OrderResult {
-  const after = playFromKey(from, played)?.to;
+  const current = steps[index];
+  if (current === undefined) throw new RangeError(`no step ${index} in the item`);
+  const later = steps.flatMap((step, i) =>
+    i > index && step.mine ? [{ index: i, key: step.key, after: playFromKey(step.key, step.uci)?.to }] : [],
+  );
+  const leadsBack = (to: PositionKey): { index: number; followUp?: { key: PositionKey; uci: string } } | undefined => {
+    const direct = later.find((s) => s.key === to);
+    if (direct) return { index: direct.index };
+    const skipped = playFromKey(to, current.uci);
+    const via = skipped && later.find((s) => s.after === skipped.to);
+    return via ? { index: via.index, followUp: { key: to, uci: skipped.uci } } : undefined;
+  };
+
+  const after = playFromKey(current.key, played)?.to;
   const moves = (after && data.positions.get(after)?.moves) || [];
   const total = moves.reduce((sum, m) => sum + m.games, 0);
-  const stepAt = (key: PositionKey) => laterSteps.find((s) => s.key === key);
-  const replies = moves.map((m) => ({
-    uci: m.uci,
-    san: m.san,
-    share: total > 0 ? m.games / total : 0,
-    backInLine: stepAt(m.to) !== undefined,
-  }));
+  const backs = moves.map((m) => leadsBack(m.to));
+  const replies = moves.map((m, i): OrderReply => {
+    const back = backs[i];
+    const reply: OrderReply = { uci: m.uci, san: m.san, share: total > 0 ? m.games / total : 0, backInLine: back !== undefined };
+    if (back) reply.rejoin = back.followUp ? 'follow-up' : 'direct';
+    return reply;
+  });
   const top = moves[0];
-  const back = top && stepAt(top.to);
-  return back ? { sound, replies, hit: { reply: top.uci, index: back.index } } : { sound, replies };
+  const back = backs[0];
+  return top && back ? { sound, replies, hit: { reply: top.uci, ...back } } : { sound, replies };
 }
 
 /** The runner's state between calls. Treat as opaque; every call returns a new one. */
@@ -116,6 +152,11 @@ export interface RunnerState {
   readonly missed?: string;
   /** The current step's answer was revealed: its accepted move is played to go on, not logged. */
   readonly revealed: boolean;
+  /**
+   * Set while the move you skipped at the current step is asked for at `key` (off the line):
+   * playing `uci` there rejoins the line after step `rejoin`'s move.
+   */
+  readonly followUp?: { key: PositionKey; uci: string; rejoin: number };
 }
 
 interface Result {
@@ -180,21 +221,18 @@ export function startItem(item: Item, now: number): Result {
 /**
  * Your move `uci` (standard UCI) at the current step, played at `now`. `order` is the move-order
  * check for a move that is not accepted (`orderResult`); it is used only when `sound`, at a `due`
- * or `check` step, before the slip offer. Ignored (no effects) while waiting for `answerSlip`,
- * after the item is done, and for a move other than the shown one at a `new` step or other than
- * an accepted one after a reveal. Throws a `RangeError` when `order.hit.index` is not a later
- * step of yours.
+ * or `check` step, before the slip offer. A hit with a follow-up auto-plays the reply and asks for
+ * the move you skipped (prompt mode `follow-up`, timed from that prompt): playing it grades the
+ * current card by the usual rules with flag `order`; any other move is Again with flag `order`,
+ * shows the skipped move, and the item goes on once it is played (not logged). Ignored (no
+ * effects) while waiting for `answerSlip`, after the item is done, and for a move other than the
+ * shown one at a `new` step or other than an accepted one after a reveal. Throws a `RangeError`
+ * when `order.hit.index` is not a later step of yours.
  */
 export function playMove(s: RunnerState, uci: string, now: number, order?: OrderResult): Result {
   const step = s.item.steps[s.index];
   if (step === undefined || s.awaitingAnswer) return { state: s, effects: [] };
   const effects: Effect[] = [];
-  if (s.revealed) return step.accepted.includes(uci) ? enter(s, s.index + 1, now, effects) : { state: s, effects };
-  if (step.mode === 'new') {
-    if (uci !== step.uci) return { state: s, effects };
-    log(s, step, uci, null, now, ['introduced'], effects);
-    return enter(s, s.index + 1, now, effects);
-  }
   const slipFlags = s.slipAt === undefined ? [] : ['slip'];
   const logCorrect = (flags: string[]) => {
     if (step.mode !== 'due') return;
@@ -205,6 +243,24 @@ export function playMove(s: RunnerState, uci: string, now: number, order?: Order
     });
     log(s, step, uci, grade, now, flags, effects);
   };
+  const f = s.followUp;
+  if (f !== undefined) {
+    // The move you skipped, off the line: it rejoins after step `rejoin`'s move. No slip offer.
+    if (uci === f.uci) {
+      if (!s.revealed) logCorrect([...slipFlags, 'order']);
+      return enter(s, f.rejoin + 1, now, effects);
+    }
+    if (s.revealed) return { state: s, effects };
+    log(s, step, uci, 'again', now, [...slipFlags, 'order'], effects);
+    effects.push({ kind: 'reveal', key: f.key, played: uci, accepted: [f.uci] }, { kind: 'retry-later', key: step.key });
+    return { state: { ...s, missedInItem: true, revealed: true }, effects };
+  }
+  if (s.revealed) return step.accepted.includes(uci) ? enter(s, s.index + 1, now, effects) : { state: s, effects };
+  if (step.mode === 'new') {
+    if (uci !== step.uci) return { state: s, effects };
+    log(s, step, uci, null, now, ['introduced'], effects);
+    return enter(s, s.index + 1, now, effects);
+  }
   if (step.accepted.includes(uci)) {
     logCorrect(slipFlags);
     return enter(s, s.index + 1, now, effects);
@@ -215,6 +271,15 @@ export function playMove(s: RunnerState, uci: string, now: number, order?: Order
       const target = s.item.steps[hit.index];
       if (hit.index <= s.index || target === undefined || !target.mine) {
         throw new RangeError(`order hit index ${hit.index} is not a later step of yours in the item`);
+      }
+      if (hit.followUp) {
+        effects.push(
+          { kind: 'order', key: step.key, played: uci, matters: false, replies },
+          { kind: 'auto', uci: hit.reply },
+          { kind: 'prompt', key: hit.followUp.key, mode: 'follow-up' },
+        );
+        const followUp = { ...hit.followUp, rejoin: hit.index };
+        return { state: { ...s, promptAt: now, followUp }, effects };
       }
       logCorrect([...slipFlags, 'order']);
       effects.push(

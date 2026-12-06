@@ -38,14 +38,23 @@ type Action =
   | { kind: 'extra' }
   | { kind: 'other' }
   | { kind: 'slip'; slip: boolean }
-  | { kind: 'order'; sound: boolean; hit: boolean; pick: number };
+  | { kind: 'order'; sound: boolean; hit: 'none' | 'direct' | 'follow-up'; pick: number };
 
+// Order checks are weighted up (mostly sound, mostly with a follow-up) so runs reach the follow-up.
 const actionArb: fc.Arbitrary<Action> = fc.oneof(
-  fc.constant<Action>({ kind: 'line' }),
-  fc.constant<Action>({ kind: 'extra' }),
-  fc.constant<Action>({ kind: 'other' }),
-  fc.record({ kind: fc.constant('slip' as const), slip: fc.boolean() }),
-  fc.record({ kind: fc.constant('order' as const), sound: fc.boolean(), hit: fc.boolean(), pick: fc.nat() }),
+  { arbitrary: fc.constant<Action>({ kind: 'line' }), weight: 3 },
+  { arbitrary: fc.constant<Action>({ kind: 'extra' }), weight: 1 },
+  { arbitrary: fc.constant<Action>({ kind: 'other' }), weight: 2 },
+  { arbitrary: fc.record({ kind: fc.constant('slip' as const), slip: fc.boolean() }), weight: 1 },
+  {
+    arbitrary: fc.record({
+      kind: fc.constant('order' as const),
+      sound: fc.constantFrom(true, true, true, false),
+      hit: fc.constantFrom<'none' | 'direct' | 'follow-up'>('none', 'direct', 'follow-up', 'follow-up'),
+      pick: fc.nat(),
+    }),
+    weight: 3,
+  },
 );
 
 const t0 = Date.UTC(2026, 11, 6, 9, 0, 0);
@@ -82,10 +91,11 @@ function drive(item: Item, actions: readonly { action: Action; gap: number }[]) 
       case 'order': {
         const later = item.steps.flatMap((st, index) => (index > state.index && st.mine ? [index] : []));
         const index = later[action.pick % Math.max(1, later.length)];
-        const order: OrderResult =
-          action.hit && index !== undefined
-            ? { sound: action.sound, replies: [], hit: { reply: 'r', index } }
-            : { sound: action.sound, replies: [] };
+        let order: OrderResult = { sound: action.sound, replies: [] };
+        if (action.hit === 'direct' && index !== undefined) order = { ...order, hit: { reply: 'r', index } };
+        if (action.hit === 'follow-up' && index !== undefined && step) {
+          order = { ...order, hit: { reply: 'r', index, followUp: { key: 'off' as PositionKey, uci: step.uci } } };
+        }
         collect(playMove(state, 'zz', now, order));
         break;
       }
@@ -97,6 +107,23 @@ function drive(item: Item, actions: readonly { action: Action; gap: number }[]) 
 const runArb = fc.tuple(itemArb, fc.array(fc.record({ action: actionArb, gap: fc.integer({ min: 0, max: 60_000 }) }), { maxLength: 40 }));
 
 describe('item runner properties', () => {
+  test('the generators reach the follow-up prompt, its right move and a wrong one', () => {
+    const seen = { prompt: 0, right: 0, wrong: 0 };
+    fc.assert(
+      fc.property(runArb, ([item, actions]) => {
+        const { logged, effects } = drive(item, actions);
+        if (effects.some((e) => e.kind === 'prompt' && e.mode === 'follow-up')) seen.prompt++;
+        for (const { entry } of logged) {
+          if (entry.flags.includes('order') && entry.grade === 'again') seen.wrong++;
+          else if (entry.flags.includes('order')) seen.right++;
+        }
+      }),
+    );
+    expect(seen.prompt).toBeGreaterThan(0);
+    expect(seen.right).toBeGreaterThan(0);
+    expect(seen.wrong).toBeGreaterThan(0);
+  });
+
   test('property: no assisted entry carries a grade, and only introductions are assisted', () => {
     fc.assert(
       fc.property(runArb, ([item, actions]) => {

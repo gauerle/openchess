@@ -63,6 +63,7 @@ export {
   type Effect,
   type Item,
   type ItemStep,
+  type OrderHit,
   type OrderReply,
   type OrderResult,
   type RunnerState,
