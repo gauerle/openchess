@@ -21,7 +21,6 @@ function key(sans: string[]): PositionKey {
 const model = PRACTICAL_800_999_RAPID;
 const start = key([]);
 const afterE4 = key(['e4']);
-const e4 = [{ from: start, uci: 'e2e4' }];
 
 /** coverage 100, minGames 50, depth 12, advantage stop 60 unless a test sets them. */
 const settings = (s: Partial<RepertoireSettings> = {}): RepertoireSettings => ({
@@ -134,7 +133,7 @@ describe('practicalEstimate', () => {
       { line: ['e4'], san: 'e5', games: 800, cp: 100 },
       { line: ['e4'], san: 'c5', games: 200, cp: -20 },
     ]);
-    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings(), e4);
+    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings());
     const prior = (800 * curve(100, 'white', 2) + 200 * curve(-20, 'white', 2)) / 1000;
     expect(est.priorFrom).toBe('replies');
     expect(est.prior).toBeCloseTo(prior, 14);
@@ -151,10 +150,10 @@ describe('practicalEstimate', () => {
     // after 1.e4: 10 games won, or 1,000 games scoring 52%.
     const replies: FixtureEntry[] = [{ line: ['e4'], san: 'e5', games: 1000, cp: 300 }];
     const prior = curve(300, 'white', 2);
-    const few = practicalEstimate(afterE4Data({ games: 10, white: 10 }, replies), model, 'white', afterE4, 1, 1, settings(), e4);
+    const few = practicalEstimate(afterE4Data({ games: 10, white: 10 }, replies), model, 'white', afterE4, 1, 1, settings());
     const many = practicalEstimate(
       afterE4Data({ games: 1000, white: 500, draws: 40, black: 460 }, replies),
-      model, 'white', afterE4, 1, 1, settings(), e4,
+      model, 'white', afterE4, 1, 1, settings(),
     );
     expect(few.prior).toBeCloseTo(prior, 14);
     expect(many.prior).toBeCloseTo(prior, 14);
@@ -174,7 +173,7 @@ describe('practicalEstimate', () => {
       { line: ['e4'], san: 'c5', games: 100, cp: -100 },
     ]);
     expect(curve(-100, 'white', 2)).toBeLessThan(0.5);
-    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings(), e4);
+    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings());
     const prior = (900 * curve(300, 'white', 2) + 100 * curve(-100, 'white', 2)) / 1000;
     expect(est.expected).toBeCloseTo((59.71 * prior + 70) / (59.71 + 100), 14);
     expect(est.expected!).toBeGreaterThanOrEqual(0.6);
@@ -187,7 +186,7 @@ describe('practicalEstimate', () => {
       { line: ['e4'], san: 'e5', games: 900, cp: 300 },
       { line: ['e4'], san: 'c5', games: 100 },
     ]);
-    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings(), e4);
+    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings());
     expect(est.prior).toBeCloseTo(curve(300, 'white', 2), 14);
     expect(est.refutedBy).toEqual(['c7c5']);
     expect(est.stops).toBe(false);
@@ -201,12 +200,12 @@ describe('practicalEstimate', () => {
     // 1…c5 is 0.1 of the replies: at coverage 5 (goal 0.2) it is below the goal from reach 1, and
     // at coverage 100 (goal 0.01) it is below from reach 0.05.
     for (const [coverage, reach] of [[5, 1], [100, 0.05]] as const) {
-      const est = practicalEstimate(data, model, 'white', afterE4, 1, reach, settings({ coverage }), e4);
+      const est = practicalEstimate(data, model, 'white', afterE4, 1, reach, settings({ coverage }));
       expect(est.refutedBy).toEqual([]);
       expect(est.stops).toBe(true);
     }
     // Exactly at the goal it is covered: 0.1 × 0.1 = 1 in 100.
-    const at = practicalEstimate(data, model, 'white', afterE4, 1, 0.1, settings({ coverage: 100 }), e4);
+    const at = practicalEstimate(data, model, 'white', afterE4, 1, 0.1, settings({ coverage: 100 }));
     expect(at.refutedBy).toEqual(['c7c5']);
   });
 
@@ -217,7 +216,7 @@ describe('practicalEstimate', () => {
       { line: ['e4'], san: 'e5', games: 400, cp: 300 },
       { line: ['e4'], san: 'c5', games: 600 },
     ]);
-    const est = practicalEstimate(fewEvaluated, model, 'white', afterE4, 1, 1, settings({ coverage: 1 }), e4);
+    const est = practicalEstimate(fewEvaluated, model, 'white', afterE4, 1, 1, settings({ coverage: 1 }));
     expect(est.priorFrom).toBe('own');
     expect(est.prior).toBeCloseTo(ownPrior, 14);
     expect(est.expected).toBeCloseTo((59.71 * ownPrior + 20) / (59.71 + 40), 14);
@@ -227,13 +226,13 @@ describe('practicalEstimate', () => {
       { line: ['e4'], san: 'e5', games: 500, cp: 300 },
       { line: ['e4'], san: 'c5', games: 500 },
     ]);
-    const fromReplies = practicalEstimate(half, model, 'white', afterE4, 1, 1, settings(), e4);
+    const fromReplies = practicalEstimate(half, model, 'white', afterE4, 1, 1, settings());
     expect(fromReplies.priorFrom).toBe('replies');
     expect(fromReplies.prior).toBeCloseTo(curve(300, 'white', 2), 14);
 
     // Replies with fewer than minGames games in all: the own evaluation.
     const fewReplies = afterE4Data({ cp: 50 }, [{ line: ['e4'], san: 'e5', games: 49, cp: 300 }]);
-    const own = practicalEstimate(fewReplies, model, 'white', afterE4, 1, 1, settings(), e4);
+    const own = practicalEstimate(fewReplies, model, 'white', afterE4, 1, 1, settings());
     expect(own.priorFrom).toBe('own');
     expect(own.prior).toBeCloseTo(ownPrior, 14);
     // Σ below minGames: no reply is covered.
@@ -252,53 +251,93 @@ describe('practicalEstimate', () => {
         ],
         BAND_META,
       );
-    const arrivals = [{ from: afterE4, uci: 'e7e5' }];
-    const good = practicalEstimate(black(-300), model, 'black', afterE5, 2, 1, settings(), arrivals);
+    const good = practicalEstimate(black(-300), model, 'black', afterE5, 2, 1, settings());
     expect(good.prior).toBeCloseTo(curve(-300, 'black', 3), 14);
     expect(good.points).toBe(450);
     expect(good.expected).toBeCloseTo((59.71 * curve(-300, 'black', 3) + 450) / (59.71 + 600), 14);
     expect(good.stops).toBe(true);
-    const bad = practicalEstimate(black(300), model, 'black', afterE5, 2, 1, settings(), arrivals);
+    const bad = practicalEstimate(black(300), model, 'black', afterE5, 2, 1, settings());
     expect(bad.prior).toBeCloseTo(curve(300, 'black', 3), 14);
     expect(bad.refutedBy).toEqual(['g1f3']);
     expect(bad.stops).toBe(false);
   });
 
-  it('no evaluation and few games: no stop', () => {
-    const data = afterE4Data({ games: 30, white: 30 }, [{ line: ['e4'], san: 'e5', games: 40 }]);
-    expect(practicalEstimate(data, model, 'white', afterE4, 1, 1, settings({ advantageStop: 55 }), e4)).toEqual({
-      priorFrom: 'none',
-      games: 30,
-      points: 30,
-      refutedBy: [],
-      stops: false,
-    });
-    // With at least minGames games and no prior, the games alone.
-    const many = afterE4Data({ games: 100, white: 70, draws: 10, black: 20 }, [{ line: ['e4'], san: 'e5', games: 40 }]);
-    const est = practicalEstimate(many, model, 'white', afterE4, 1, 1, settings(), e4);
-    expect(est).toMatchObject({ priorFrom: 'none', games: 100, points: 75, expected: 0.75, stops: true });
-    expect(est.prior).toBeUndefined();
+  it('no prior: no estimate and no stop, whatever the games', () => {
+    for (const e4Move of [{ games: 30, white: 30 }, { games: 1000, white: 900, draws: 100 }]) {
+      const data = afterE4Data(e4Move, [{ line: ['e4'], san: 'e5', games: 40 }]);
+      expect(practicalEstimate(data, model, 'white', afterE4, 1, 1, settings({ advantageStop: 55 }))).toEqual({
+        priorFrom: 'none',
+        games: e4Move.games,
+        points: e4Move.white + (e4Move.draws ?? 0) / 2,
+        refutedBy: [],
+        stops: false,
+      });
+    }
   });
 
-  it('sums games and points over every arrival move', () => {
-    // 1.d4 Nf6 2.c4 e6 and 1.d4 e6 2.c4 Nf6 reach one position; your moves are both 2.c4.
+  it('counts every bundle move into the position, whatever the move order', () => {
+    // 1.d4 Nf6 2.c4 and 1.c4 Nf6 2.d4 reach one position after your second move.
     const data = fixtureData(
       [
         { line: [], san: 'd4', games: 1000 },
+        { line: [], san: 'c4', games: 500 },
         { line: ['d4'], san: 'Nf6', games: 600 },
-        { line: ['d4'], san: 'e6', games: 400 },
+        { line: ['c4'], san: 'Nf6', games: 400 },
         { line: ['d4', 'Nf6'], san: 'c4', games: 600, white: 300, draws: 60, black: 240 },
-        { line: ['d4', 'e6'], san: 'c4', games: 400, white: 250, draws: 20, black: 130 },
+        { line: ['c4', 'Nf6'], san: 'd4', games: 400, white: 250, draws: 20, black: 130 },
+        { line: ['d4', 'Nf6', 'c4'], san: 'e6', games: 1000, cp: 100 },
       ],
       BAND_META,
     );
-    const arrivals = [
-      { from: key(['d4', 'Nf6']), uci: 'c2c4' },
-      { from: key(['d4', 'e6']), uci: 'c2c4' },
-      { from: key(['d4', 'Nf6']), uci: 'h2h4' }, // not in the bundle: no games
-    ];
-    const est = practicalEstimate(data, model, 'white', key(['d4', 'Nf6', 'c4']), 3, 0.6, settings(), arrivals);
-    expect(est).toMatchObject({ games: 1000, points: 330 + 260, expected: 0.59, priorFrom: 'none' });
+    const target = key(['d4', 'Nf6', 'c4']);
+    expect(key(['c4', 'Nf6', 'd4'])).toBe(target);
+    const prior = curve(100, 'white', 4);
+    const est = practicalEstimate(data, model, 'white', target, 3, 0.6, settings());
+    expect(est).toMatchObject({ priorFrom: 'replies', games: 1000, points: 330 + 260 });
+    expect(est.expected).toBeCloseTo((59.71 * prior + 590) / (59.71 + 1000), 14);
+    // For Black the same moves give Black's wins and half the draws.
+    const forBlack = practicalEstimate(data, model, 'black', target, 3, 0.6, settings());
+    expect(forBlack).toMatchObject({ games: 1000, points: 240 + 130 + 40 });
+  });
+
+  it('stops exactly at the advantage stop, not just below it', () => {
+    // A stop setting whose hundredth is exactly the expected score.
+    const replies: FixtureEntry[] = [{ line: ['e4'], san: 'e5', games: 1000, cp: 300 }];
+    let found: { data: ReturnType<typeof afterE4Data>; at: number; expected: number } | undefined;
+    for (let white = 60; white <= 100 && !found; white++) {
+      const data = afterE4Data({ games: 100, white, black: 100 - white }, replies);
+      const expected = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings()).expected!;
+      if ((expected * 100) / 100 === expected) found = { data, at: expected * 100, expected };
+    }
+    expect(found).toBeDefined();
+    const { data, at, expected } = found!;
+    expect(at / 100).toBe(expected);
+    expect(practicalEstimate(data, model, 'white', afterE4, 1, 1, settings({ advantageStop: at })).stops).toBe(true);
+    // The next setting above (one step of the last binary digit): the expected score is just below it.
+    const above = at + at * Number.EPSILON;
+    expect(above / 100).toBeGreaterThan(expected);
+    expect(practicalEstimate(data, model, 'white', afterE4, 1, 1, settings({ advantageStop: above })).stops).toBe(false);
+  });
+
+  it('scores the replies at ply + 1 and the own evaluation at ply, across the ply 10 bucket edge', () => {
+    // The position after your move is at ply 10 (+80 cp, Black to move); its replies' positions are
+    // at ply 11 (+250 cp and +150 cp, White to move). The k for plies 1–10 and 11–20 differ.
+    const data = afterE4Data({ cp: 80 }, [
+      { line: ['e4'], san: 'e5', games: 700, cp: 250 },
+      { line: ['e4'], san: 'c5', games: 300, cp: 150 },
+    ]);
+    const fromReplies = practicalEstimate(data, model, 'white', afterE4, 10, 1, settings());
+    const repliesAt = (ply: number) => (700 * curve(250, 'white', ply) + 300 * curve(150, 'white', ply)) / 1000;
+    expect(fromReplies.priorFrom).toBe('replies');
+    expect(fromReplies.prior).toBeCloseTo(repliesAt(11), 14);
+    expect(Math.abs(repliesAt(11) - repliesAt(10))).toBeGreaterThan(1e-3);
+
+    // Replies below minGames: the own evaluation, at ply 10.
+    const own = practicalEstimate(afterE4Data({ cp: 80 }, [{ line: ['e4'], san: 'e5', games: 40, cp: 250 }]),
+      model, 'white', afterE4, 10, 1, settings());
+    expect(own.priorFrom).toBe('own');
+    expect(own.prior).toBeCloseTo(1 - curve(80, 'black', 10), 14);
+    expect(Math.abs(curve(80, 'black', 10) - curve(80, 'black', 11))).toBeGreaterThan(1e-3);
   });
 
   it('a checkmate you deliver always stops', () => {
@@ -312,20 +351,19 @@ describe('practicalEstimate', () => {
       BAND_META,
     );
     const mate = key([...line, 'Qxf7#']);
-    const arrivals = [{ from: key(line), uci: 'h5f7' }];
-    const est = practicalEstimate(data, model, 'white', mate, 7, 1, settings({ advantageStop: 90 }), arrivals);
+    const est = practicalEstimate(data, model, 'white', mate, 7, 1, settings({ advantageStop: 90 }));
     expect(est.priorFrom).toBe('own');
     // Mate for White counts as +1000 cp; Black is to move.
     expect(est.prior).toBeCloseTo(1 - curve(1000, 'black', 7), 14);
     expect(est.expected!).toBeLessThan(0.9);
     expect(est.stops).toBe(true);
     // The advantage stop off: nothing stops.
-    expect(practicalEstimate(data, model, 'white', mate, 7, 1, settings({ advantageStop: 101 }), arrivals).stops).toBe(false);
+    expect(practicalEstimate(data, model, 'white', mate, 7, 1, settings({ advantageStop: 101 })).stops).toBe(false);
   });
 
   it('never stops with the advantage stop above 100', () => {
     const data = afterE4Data({ games: 10, white: 10 }, [{ line: ['e4'], san: 'e5', games: 1000, cp: 900 }]);
-    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings({ advantageStop: 101 }), e4);
+    const est = practicalEstimate(data, model, 'white', afterE4, 1, 1, settings({ advantageStop: 101 }));
     expect(est.expected!).toBeGreaterThan(0.7);
     expect(est.stops).toBe(false);
   });

@@ -23,6 +23,8 @@ The meta JSON of table Q6.1, as the run wrote it:
 | `intercept` | white −0.125568, black −0.0990949 | `b_white`, `b_black` (by side to move) |
 | `m` | 59.71 | `m` (fitted 59.7096, table Q3.1) |
 
+Refutation check: the spike's Q5.1 validated the stop with a covered reply defined as one holding at least 5% of the position's reply games (a stand-in). Core uses the coverage goal instead, as DIRECTIVES.md §4.2 says: a reply is covered when `reach × games / Σ ≥ 1 / coverage` (with Σ ≥ `minGames`).
+
 Curve (model `c_ply`): expected score of the side to move = 1 / (1 + e^−(k[bucket(ply)] × cp + intercept[side to move])), with cp from the side to move's view, clamped to ±1000, a mate counted as ±1000; bucket = ⌊(ply − 1) / 10⌋ limited to 0–3. Ply p is the position after p half-moves. `test/practical-eval.test.ts` checks `expectedScore` against values from the research code's `predict('c_ply', …)`.
 
 ## To update

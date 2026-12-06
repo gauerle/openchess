@@ -297,10 +297,11 @@ export interface PracticalEstimate {
   expected?: number;                                      // (m × prior + points) / (m + games); with no prior: undefined (no advantage stop; DIRECTIVES 1.6)
   refutedBy: string[];                                    // covered replies (uci) below 0.5 for you, or without an evaluation
   stops: boolean }
+export interface PracticalSettings { coverage: number; minGames: number; advantageStop: number } // a RepertoireSettings has them
 export function practicalEstimate(data: OpeningData, model: PracticalModel, side: Side, key: PositionKey, ply: number, reach: number,
-  settings: RepertoireSettings, arrivals: readonly { from: PositionKey; uci: string }[]): PracticalEstimate;
+  settings: PracticalSettings): PracticalEstimate;               // games and points: every bundle move into key (DIRECTIVES 1.6)
 ```
-`key` is the position after your move (opponent to move, at `ply`). Prior from replies: replies with Σ games ≥ `minGames`, those whose target has an evaluation (bundle, else `terminalEvaluation`) holding ≥ half the games; each scored `expectedScore(model, eval, side, ply + 1)`, weighted by games. Else the position's own evaluation: `1 − expectedScore(model, eval, opponent, ply)`. Else no prior. Points from every bundle move into `key` (`white/draws/black` for your side), whatever the move order (DIRECTIVES 1.6). Covered reply: `reach × games/Σ ≥ 1/coverage` with Σ ≥ `minGames`. `stops` = checkmate delivered by you, or (`expected ≥ advantageStop / 100` and `refutedBy` empty and no ECO theory after `key`: book first, DIRECTIVES 1.6). `advantageStop > 100` is off before any work. `lineStop` returns `'advantage'` when `stops`. The model is chosen by the bundle's `meta` band and time control; with no pinned model for them, the advantage stop is off. `SOURCE.md` records the run, the commit of the analysis and the values, like `data/eco/SOURCE.md`.
+`key` is the position after your move (opponent to move, at `ply`). Prior from replies: replies with Σ games ≥ `minGames`, those whose target has an evaluation (bundle, else `terminalEvaluation`) holding ≥ half the games; each scored `expectedScore(model, eval, side, ply + 1)`, weighted by games. Else the position's own evaluation: `1 − expectedScore(model, eval, opponent, ply)`. Else no prior. Points from every bundle move into `key` (`white/draws/black` for your side), whatever the move order (DIRECTIVES 1.6). Covered reply: `reach × games/Σ ≥ 1/coverage` with Σ ≥ `minGames`. `stops` = checkmate delivered by you, or (`expected ≥ advantageStop / 100` and `refutedBy` empty); `practicalEstimate` reads the bundle only. `advantageStop > 100` is off before any work. `lineStop` returns `'advantage'` for a checkmate you deliver (with or without a model), else when there is no ECO theory after `key` (`eco.nodes.get(key)?.edges.length` is 0 or the key is not in the graph: book first, DIRECTIVES 1.6, checked in `repertoire.ts`) and `stops`. The model is chosen by the bundle's `meta` band and time control; with no pinned model for them, only a checkmate stops. `SOURCE.md` records the run, the commit of the analysis and the values, like `data/eco/SOURCE.md`.
 
 - [ ] **Step 1: Failing tests** (fixtures; expected values computed in the test from the model, not hard-coded)
 ```ts
@@ -314,7 +315,7 @@ test('no evaluation and few games: no stop', ...);
 test('a checkmate you deliver always stops', ...);
 test('real bundle at the defaults', ...);                             // re-record the counts and stops of the three picks; record each 'advantage' card's PracticalEstimate
 ```
-Property: for every card with stop `'advantage'`, `practicalEstimate` on its target `stops`; for every other card whose target's replies are followed, it does not.
+Property: a card has stop `'advantage'` exactly when its target is a checkmate you deliver, or has no ECO theory after it and `practicalEstimate` on it `stops`; for every other card whose target's replies are followed, neither holds.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS (`FC_SEED=42` as well), typecheck.
 - [ ] **Step 5: Commit** `feat(core): advantage stop by expected score at your rating (§4.2, blended model)`
 

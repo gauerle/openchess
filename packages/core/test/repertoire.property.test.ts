@@ -10,6 +10,7 @@ import {
   practicalEstimate,
   practicalModelFor,
   sideToMove,
+  terminalEvaluation,
   type AcceptedEntry,
   type EcoGraph,
   type OpeningData,
@@ -58,13 +59,16 @@ const settingsArb: fc.Arbitrary<RepertoireSettings> = fc.record({
 const moveNumber = (ply: number): number => Math.floor(ply / 2) + 1;
 
 /**
- * Whether the advantage stop applies at `key`, a tree position after your move: the practical
- * estimate from its ply, reach and parent moves in the tree (§4.2); never with the stop off.
+ * Whether the advantage stop applies at `key`, a tree position after your move (§4.2): a checkmate
+ * you deliver; else, with no ECO theory after `key` (book first), the practical estimate from its
+ * ply and tree reach. Never with the stop off.
  */
-function advantageAt(tree: SideTree, plyOf: (k: PositionKey) => number, key: PositionKey, side: Side,
+function advantageAt(plyOf: (k: PositionKey) => number, tree: SideTree, key: PositionKey, side: Side,
   settings: RepertoireSettings): boolean {
   if (settings.advantageStop > 100) return false;
-  return practicalEstimate(data, model, side, key, plyOf(key), tree.reach.get(key)!, settings, tree.parents.get(key)!).stops;
+  if (terminalEvaluation(key)?.mate !== undefined) return true;
+  if ((eco.nodes.get(key)?.edges.length ?? 0) > 0) return false;
+  return practicalEstimate(data, model, side, key, plyOf(key), tree.reach.get(key)!, settings).stops;
 }
 
 /** The position after `uci` (standard UCI) from `from`. */
@@ -144,7 +148,7 @@ describe('repertoire reach properties (§14)', () => {
           // The move number of the move that first reached `to` (this one, unless `to` entered earlier).
           const n = moveNumber(plyOf(to) - 1);
           // 'advantage' exactly when the estimate on `to` stops; else the depth.
-          const advantage = advantageAt(tree, plyOf, to, pick.side, settings);
+          const advantage = advantageAt(plyOf, tree, to, pick.side, settings);
           expect(card.stop).toBe(advantage ? 'advantage' : n >= settings.depth ? 'depth' : undefined);
           if (card.stop) stoppedAt.add(to);
         }
@@ -179,7 +183,7 @@ describe('repertoire reach properties (§14)', () => {
             return move ? [{ uci: move.uci, to: move.to, probability: 1 }] : [];
           }
           if (ply > 0) {
-            if (moveNumber(ply - 1) >= settings.depth || advantageAt(tree, plyOf, from, pick.side, settings)) return [];
+            if (moveNumber(ply - 1) >= settings.depth || advantageAt(plyOf, tree, from, pick.side, settings)) return [];
           }
           const total = position.moves.reduce((sum, m) => sum + m.games, 0);
           if (total < 50) return [];

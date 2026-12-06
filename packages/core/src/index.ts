@@ -26,6 +26,7 @@ export {
   PRACTICAL_MODELS,
   type PracticalEstimate,
   type PracticalModel,
+  type PracticalSettings,
 } from './practical-eval';
 export {
   buildRepertoire,

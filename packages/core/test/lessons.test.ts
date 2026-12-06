@@ -443,7 +443,9 @@ describe('splitLessons on the committed bundle', () => {
     // 32 lessons [15, 10, 4, 1, 1, 1]; 1.d4 unchanged; 1.e4 c5 49 cards, 25 lessons [12, 6, 5, 1, 0, 1].
     // At length 6 every one-card lesson ends at a card with no child card: its replies are all
     // below the goal, or its move stops the line.
-    expect(measure(realPicks[0]!)).toEqual({ cards: 62, lessons: 33, sizes: [17, 9, 4, 1, 1, 1] });
+    // DIRECTIVES 1.6 (book first, all games into a position, no stop without a prior): 1.e4 62 cards,
+    // 33 lessons [17, 9, 4, 1, 1, 1] → 65 cards, 34 lessons; 1.d4 and 1.e4 c5 unchanged.
+    expect(measure(realPicks[0]!)).toEqual({ cards: 65, lessons: 34, sizes: [16, 11, 4, 1, 1, 1] });
     expect(measure(realPicks[1]!)).toEqual({ cards: 59, lessons: 34, sizes: [18, 11, 3, 1, 0, 1] });
     expect(measure(realPicks[2]!)).toEqual({ cards: 46, lessons: 24, sizes: [12, 6, 4, 1, 0, 1] });
   });

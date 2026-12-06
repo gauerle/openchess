@@ -67,10 +67,11 @@ export interface Card {
    */
   pickId: number;
   /**
-   * Set when no replies are followed after this card's move: `'advantage'` when
-   * `practicalEstimate` on the position after the move stops the line, else `'depth'` when this is
-   * your `depth`-th move. After a transposition into a position first reached at an earlier ply,
-   * both are judged there: by the move that first reached it, with its ply, reach and tree parents.
+   * Set when no replies are followed after this card's move: `'advantage'` when the move delivers
+   * checkmate, or when no ECO theory continues after it and `practicalEstimate` on the position
+   * stops the line; else `'depth'` when this is your `depth`-th move. After a transposition into a
+   * position first reached at an earlier ply, both are judged there: by the move that first reached
+   * it, with its ply and reach.
    */
   stop?: LineStop;
 }
@@ -260,10 +261,10 @@ function compareUci(a: string, b: string): number {
  * in the tree at an earlier ply is ignored (no cycles).
  *
  * Where a line stops (§4.2): no replies are followed after your `depth`-th move, nor from a
- * position after your move where `practicalEstimate` stops the line (judged with the position's
- * ply, reach and parent moves in the tree, and the pinned model for the bundle's `meta` band and
- * time control; with no such model the advantage stop is off). That position stays in the tree,
- * and the card whose move reaches it carries the `stop`.
+ * position after your move where you deliver checkmate, or where no ECO theory continues and
+ * `practicalEstimate` stops the line (judged with the position's ply and reach in the tree, and the
+ * pinned model for the bundle's `meta` band and time control; with no such model only checkmate
+ * stops). That position stays in the tree, and the card whose move reaches it carries the `stop`.
  *
  * Throws a `RangeError` when `depth` is not a whole number from 1 to 15, or `advantageStop` is NaN.
  */
@@ -328,19 +329,22 @@ function buildSide(
     });
   }
 
-  // The advantage stop at a position after your move, judged once with its ply, reach and tree
-  // parents (all final once the position is in the tree). Off above 100% or without a model.
-  const model: PracticalModel | undefined = settings.advantageStop <= 100 ? practicalModelFor(data.meta) : undefined;
+  // The advantage stop at a position after your move, judged once with its ply and reach (both
+  // final once the position is in the tree). Off above 100%. A checkmate you deliver always stops;
+  // otherwise never while ECO theory continues after the position (book first), nor without a
+  // pinned model for the bundle (DIRECTIVES.md 1.6).
+  const model: PracticalModel | undefined = practicalModelFor(data.meta);
   const advantages = new Map<PositionKey, boolean>();
   const advantage = (to: PositionKey): boolean => {
-    if (!model) return false;
+    if (settings.advantageStop > 100) return false;
     const known = advantages.get(to);
     if (known !== undefined) return known;
     const ply = plyOf.get(to);
+    let stops: boolean;
+    if (terminalEvaluation(to)?.mate !== undefined) stops = true;
+    else if (!model || (eco.nodes.get(to)?.edges.length ?? 0) > 0) stops = false;
     // Every position after one of your moves is in the tree (see the card loop below).
-    const stops =
-      ply !== undefined &&
-      practicalEstimate(data, model, side, to, ply, reach.get(to)!, settings, arrivals.get(to)!).stops;
+    else stops = ply !== undefined && practicalEstimate(data, model, side, to, ply, reach.get(to)!, settings).stops;
     advantages.set(to, stops);
     return stops;
   };

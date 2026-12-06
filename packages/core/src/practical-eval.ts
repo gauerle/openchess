@@ -1,6 +1,15 @@
 import { terminalEvaluation, type Evaluation, type OpeningData, type Side } from './opening-data';
 import type { PositionKey } from './position-key';
-import type { RepertoireSettings } from './repertoire';
+
+/** The settings the estimate reads (a `RepertoireSettings` has them). */
+export interface PracticalSettings {
+  /** Coverage goal N: a reply is covered when its reach is at least 1 / N. */
+  coverage: number;
+  /** Replies count only when Σ of their games is at least this. */
+  minGames: number;
+  /** Stop at this expected score, in percent; above 100 never. */
+  advantageStop: number;
+}
 
 /**
  * The expected score of the side to move at one rating band and time control, fitted on games
@@ -73,11 +82,11 @@ export interface PracticalEstimate {
   /** Your expected score from the engine: over the replies people play, else the position's own evaluation. */
   prior?: number;
   priorFrom: 'replies' | 'own' | 'none';
-  /** Games at your rating that reached the position by the arrival moves. */
+  /** Games at your rating that reached the position, by every bundle move into it. */
   games: number;
   /** Your wins plus half the draws in those games. */
   points: number;
-  /** (m × prior + points) / (m + games); with no prior, points / games when games ≥ minGames. */
+  /** (m × prior + points) / (m + games); undefined with no prior (then no advantage stop). */
   expected?: number;
   /** Covered replies (uci) that leave you below 0.5, or that have no evaluation. */
   refutedBy: string[];
@@ -87,6 +96,37 @@ export interface PracticalEstimate {
 
 const other = (side: Side): Side => (side === 'white' ? 'black' : 'white');
 
+interface Totals {
+  games: number;
+  white: number;
+  draws: number;
+  black: number;
+}
+
+/** Per position, the totals of every bundle move into it; built once per `OpeningData`. */
+const intoCache = new WeakMap<OpeningData, ReadonlyMap<PositionKey, Totals>>();
+
+function totalsInto(data: OpeningData): ReadonlyMap<PositionKey, Totals> {
+  const known = intoCache.get(data);
+  if (known) return known;
+  const into = new Map<PositionKey, Totals>();
+  for (const position of data.positions.values()) {
+    for (const m of position.moves) {
+      const t = into.get(m.to);
+      if (t) {
+        t.games += m.games;
+        t.white += m.white;
+        t.draws += m.draws;
+        t.black += m.black;
+      } else {
+        into.set(m.to, { games: m.games, white: m.white, draws: m.draws, black: m.black });
+      }
+    }
+  }
+  intoCache.set(data, into);
+  return into;
+}
+
 /**
  * Your expected score at your rating in `key`, the position after your move (the opponent to
  * move, at `ply`), and whether the line stops there (DIRECTIVES.md §4.2, blended model).
@@ -94,12 +134,14 @@ const other = (side: Side): Side => (side === 'white' ? 'black' : 'white');
  * Prior: when the replies from `key` have Σ games ≥ minGames and the replies whose position has an
  * evaluation (the bundle's, else a finished game's) hold at least half of them, the
  * games-weighted mean of `expectedScore(model, eval, side, ply + 1)` over those replies; else
- * `1 − expectedScore(model, eval, opponent, ply)` from the position's own evaluation; else none.
- * Games and points: from the `arrivals` moves' bundle results, for `side`.
+ * `1 − expectedScore(model, eval, opponent, ply)` from the position's own evaluation; else none,
+ * and then no `expected`. Games and points: every bundle move into `key`, whatever the move order
+ * (DIRECTIVES.md 1.6), with your wins plus half the draws.
  *
  * A reply is covered when Σ ≥ minGames and `reach × games / Σ ≥ 1 / coverage`. The line stops when
  * `key` is checkmate (you delivered it), or when `expected ≥ advantageStop / 100` and no covered
- * reply refutes the move. With `advantageStop` above 100 it never stops.
+ * reply refutes the move. With `advantageStop` above 100 it never stops. Bundle data only: the
+ * book-first rule (no stop while ECO theory continues) is applied by `buildRepertoire`.
  */
 export function practicalEstimate(
   data: OpeningData,
@@ -108,20 +150,14 @@ export function practicalEstimate(
   key: PositionKey,
   ply: number,
   reach: number,
-  settings: RepertoireSettings,
-  arrivals: readonly { from: PositionKey; uci: string }[],
+  settings: PracticalSettings,
 ): PracticalEstimate {
   const evaluationOf = (k: PositionKey): Evaluation | undefined =>
     data.positions.get(k)?.evaluation ?? terminalEvaluation(k);
 
-  let games = 0;
-  let points = 0;
-  for (const { from, uci } of arrivals) {
-    const stat = data.positions.get(from)?.moves.find((m) => m.uci === uci);
-    if (!stat) continue;
-    games += stat.games;
-    points += (side === 'white' ? stat.white : stat.black) + stat.draws / 2;
-  }
+  const into = totalsInto(data).get(key);
+  const games = into?.games ?? 0;
+  const points = into ? (side === 'white' ? into.white : into.black) + into.draws / 2 : 0;
 
   const replies = data.positions.get(key)?.moves ?? [];
   const total = replies.reduce((sum, m) => sum + m.games, 0);
@@ -151,14 +187,9 @@ export function practicalEstimate(
     priorFrom = 'own';
   }
 
-  const expected =
-    prior !== undefined
-      ? (model.m * prior + points) / (model.m + games)
-      : games >= settings.minGames && games > 0
-        ? points / games
-        : undefined;
+  const expected = prior !== undefined ? (model.m * prior + points) / (model.m + games) : undefined;
 
-  const checkmate = own?.mate !== undefined && terminalEvaluation(key)?.mate !== undefined;
+  const checkmate = terminalEvaluation(key)?.mate !== undefined;
   const stops =
     settings.advantageStop <= 100 &&
     (checkmate || (expected !== undefined && expected >= settings.advantageStop / 100 && refutedBy.length === 0));
