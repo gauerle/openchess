@@ -27,7 +27,7 @@ import { buildView } from './data/repertoire-store';
 import { EvaluationChecks } from './evaluation-checks';
 import { createEvaluator, type SourcedEvaluation } from './services/evals';
 import { createEngine } from './services/stockfish';
-import { explainPosition, type WikibooksIndex } from './services/wikibooks';
+import { explainPosition, missExplanations, parseIndex, type WikibooksIndex } from './services/wikibooks';
 import { defaultSettings, repertoireSettings, type Settings } from './data/settings';
 import {
   DrillSession,
@@ -66,7 +66,7 @@ function answerAll(
   for (let i = 0; i < 500; i++) {
     const view = session.view;
     if (view.status === 'finished') return writes;
-    if (view.status === 'line-ends') {
+    if (view.status === 'line-ends' || view.status === 'misses') {
       if (view.lineEnds) lineEnds.push(view.lineEnds);
       writes.push(...session.continue(at()));
       continue;
@@ -260,13 +260,14 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.summary).toEqual({ reviewed: 0, learned: 3, failed: 0, nextDue: 'Next card due in 10 min' });
   });
 
-  it('explains the position on the board during an introduction and where the line ends', () => {
+  it('explains the position after the move shown at an introduction, and the board where the line ends', () => {
     const inp = input();
     let t = T0;
     const session = new DrillSession(inp, t);
-    expect(session.view.explain).toEqual({ path: [k(0)] });
+    expect(session.view.prompt?.show?.uci).toBe('e2e4');
+    expect(session.view.explain).toEqual({ path: [k(0), k(1)] });
     session.move('e2e4', ++t);
-    expect(session.view.explain).toEqual({ path: [k(0), k(1), k(2)] });
+    expect(session.view.explain).toEqual({ path: [k(0), k(1), k(2), k(3)] });
     session.move('g1f3', ++t);
     session.move('f1c4', ++t);
     expect(session.view.status).toBe('line-ends');
@@ -277,51 +278,113 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.explain).toBeUndefined();
   });
 
-  it('shows no excerpt or game-data line at an unanswered review prompt, and both after the reveal (DIRECTIVES 1.10)', () => {
+  it('shows no excerpt or game-data line in a review until the item has ended, then both moves of the miss (DIRECTIVES 1.10, 1.12)', () => {
     const page = (title: string, at: PositionKey) => ({ title, key: at, length: 1000 });
-    // Two indexes: one where the card's position has no page, one where it has.
-    const noPage: WikibooksIndex = { source: 's', built: '2026-12-06', pages: [page('Chess Opening Theory/1. e4', k(1))] };
-    const withPage: WikibooksIndex = { ...noPage, pages: [...noPage.pages, page('Chess Opening Theory/1. e4/1...e5', k(2))] };
+    const afterD4 = key(['e4', 'e5', 'd4']);
+    // Two indexes: one where the position after your move has no page, one where it has.
+    const noPage: WikibooksIndex = { source: 's', built: '2026-12-06', pages: [page('Chess Opening Theory/1. e4/1...e5', k(2))] };
+    const withPage: WikibooksIndex = {
+      ...noPage,
+      pages: [...noPage.pages, page('Chess Opening Theory/1. e4/1...e5/2. Nf3', k(3)), page('Chess Opening Theory/1. e4/1...e5/2. d4', afterD4)],
+    };
     const log = learnedLog();
     let t = T0 + 10 * DAY;
     const inp = input(log);
     const session = new DrillSession(inp, t);
+    const nothing = () => {
+      expect(session.view.explain).toBeUndefined();
+      expect(session.view.misses).toBeUndefined();
+    };
     expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
-    expect(session.view.explain).toBeUndefined();
+    nothing();
     session.move('e2e4', ++t);
     expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
-    expect(session.view.explain).toBeUndefined();
+    nothing();
 
-    // A miss: hidden while it waits for evaluations, at the slip offer and back on the card.
+    // A miss: nothing while it waits for evaluations, at the slip offer and back on the card.
     expect(session.move('d2d4', ++t)).toEqual([]);
     expect(session.view).toMatchObject({ checking: true });
-    expect(session.view.explain).toBeUndefined();
+    nothing();
     session.evaluated(session.evaluationRequest?.id ?? -1, new Map(), t);
     expect(session.view.slip).toEqual({ played: 'd4' });
-    expect(session.view.explain).toBeUndefined();
+    nothing();
     session.answer(true, ++t);
     expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
-    expect(session.view.explain).toBeUndefined();
+    nothing();
 
-    // A second miss after a slip fails the card and reveals the answer: now the card's position is explained.
+    // A second miss after a slip fails the card and reveals the answer: still nothing.
     expect(session.move('d2d4', ++t)).toEqual([]);
     session.evaluated(session.evaluationRequest?.id ?? -1, new Map(), t);
     expect(session.view.slip).toBeUndefined();
     expect(session.view.reveal).toEqual({ moves: ['Nf3'], sound: false });
-    const explain = session.view.explain;
-    expect(explain).toEqual({ path: [k(0), k(1), k(2)] });
-    const path = explain?.path ?? [];
-    expect(explainPosition(noPage, inp.data, path)).toEqual({
-      kind: 'none',
-      nearest: noPage.pages[0],
-      gameData: 'Next move at your level: 2.Nf3 in 90% of games (from game data)',
-    });
-    expect(explainPosition(withPage, inp.data, path)).toMatchObject({ kind: 'page', page: withPage.pages[1] });
-
-    // Your move after the reveal: on to the next card, hidden again.
+    nothing();
     session.move('g1f3', ++t);
     expect(session.view.prompt).toMatchObject({ key: k(4), mode: 'due' });
+    nothing();
+
+    // The item ends: the miss, your move first, then the move you played.
+    session.move('f1c4', ++t);
+    expect(session.view.status).toBe('misses');
+    const [miss] = session.view.misses ?? [];
+    expect(miss).toEqual({
+      yours: { text: 'Your move 2.Nf3', path: [k(0), k(1), k(2), k(3)] },
+      played: { text: 'You played 2.d4', path: [k(0), k(1), k(2), afterD4] },
+    });
+    const yours = miss?.yours.path ?? [];
+    const played = miss?.played.path ?? [];
+    // No page after either move: the nearest page is the same for both, so only yours is shown.
+    expect(missExplanations(noPage, inp.data, yours, played)).toEqual({
+      yours: { kind: 'none', nearest: noPage.pages[0], gameData: 'Next move at your level: 2…Nc6 in 100% of games (from game data)' },
+    });
+    expect(missExplanations(withPage, inp.data, yours, played)).toEqual({
+      yours: { kind: 'page', page: withPage.pages[1], gameData: 'Next move at your level: 2…Nc6 in 100% of games (from game data)' },
+      played: { kind: 'page', page: withPage.pages[2] },
+    });
+  });
+
+  it('a miss at the first card of a three-card item shows nothing until the third is answered', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
+    missOffline(session, 'a2a3', ++t);
+    session.answer(false, ++t);
+    expect(session.view.misses).toBeUndefined();
+    session.move('e2e4', ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    expect(session.view.misses).toBeUndefined();
     expect(session.view.explain).toBeUndefined();
+    session.move('g1f3', ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(4), mode: 'due' });
+    expect(session.view.misses).toBeUndefined();
+    expect(session.view.explain).toBeUndefined();
+    session.move('f1c4', ++t);
+    expect(session.view.status).toBe('misses');
+    expect(session.view.misses?.map((m) => [m.yours.text, m.played.text])).toEqual([['Your move 1.e4', 'You played 1.a3']]);
+  });
+
+  it('a slip retry answered right is not a miss', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    missOffline(session, 'd2d4', ++t);
+    session.answer(true, ++t);
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    expect(session.view.status).toBe('finished');
+    expect(session.view.misses).toBeUndefined();
+  });
+
+  it('a stopped session still shows the misses of its item', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    missOffline(session, 'a2a3', ++t);
+    session.answer(false, ++t);
+    session.stop();
+    expect(session.view.status).toBe('error');
+    expect(session.view.misses?.map((m) => m.played.text)).toEqual(['You played 1.a3']);
   });
 
   it('keeps the card states equal to a replay of the log', () => {
@@ -437,6 +500,22 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.reveal).toBeUndefined();
     // Later cards in the item are Hard after the miss.
     expect(logs(session.move('f1c4', ++t)).map((e) => [e.cardKey, e.grade])).toEqual([[k(4), 'hard']]);
+
+    // The item has ended: its miss, your move and the move you played, until "Continue".
+    expect(session.view).toMatchObject({
+      status: 'misses',
+      misses: [
+        {
+          yours: { text: 'Your move 2.Nf3', path: [k(0), k(1), k(2), k(3)] },
+          played: { text: 'You played 2.d4', path: [k(0), k(1), k(2), key(['e4', 'e5', 'd4'])] },
+        },
+      ],
+    });
+    expect(session.view.prompt).toBeUndefined();
+    expect(session.view.explain).toBeUndefined();
+    expect(session.move('g1f3', ++t)).toEqual([]);
+    session.continue(++t);
+    expect(session.view.misses).toBeUndefined();
 
     // The retry: the line plays itself up to 2.Nf3, and nothing is logged.
     expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
@@ -686,11 +765,14 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     session.answer(false, ++t);
     session.move('g1f3', ++t);
     session.move('f1c4', ++t);
+    session.continue(++t);
     const failRetry = () => {
       expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
       missOffline(session, 'd2d4', ++t);
       expect(session.answer(false, ++t)).toEqual([]);
       expect(session.move('g1f3', ++t)).toEqual([]);
+      expect(session.view.status).toBe('misses');
+      session.continue(++t);
     };
     failRetry(); // the first retry
     failRetry(); // queued again, once
@@ -707,6 +789,7 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     session.answer(false, ++t);
     session.move('g1f3', ++t);
     session.move('f1c4', ++t);
+    session.continue(++t);
     // Wait out the 10-minute relearning step before answering the retry.
     t += 11 * MIN;
     const writes = session.move('g1f3', t);
@@ -810,6 +893,20 @@ describe('a session on the committed bundle (Black: Sicilian Defense)', () => {
     const { rep, lessons } = buildView(data, eco.graph, stored);
     return { data, rep, lessons, picks: stored.picks, accepted: stored.accepted, settings: defaultSettings, log, dayStartOffset: OFFSET };
   }
+
+  it("a Black lesson teaching 1…c5 explains the position after it with the committed index's Sicilian page", () => {
+    const index = parseIndex(JSON.parse(readFileSync(new URL('../../../data/wikibooks/index.json', import.meta.url), 'utf8')));
+    const inp = input([]);
+    const session = new DrillSession(inp, T0);
+    const afterE4 = key(['e4']);
+    const afterC5 = key(['e4', 'c5']);
+    expect(session.view.prompt).toMatchObject({ key: afterE4, mode: 'new', show: { uci: 'c7c5' } });
+    expect(session.view.explain).toEqual({ path: [key([]), afterE4, afterC5] });
+    expect(explainPosition(index, inp.data, session.view.explain?.path ?? [])).toMatchObject({
+      kind: 'page',
+      page: { title: 'Chess Opening Theory/1. e4/1...c5', key: afterC5 },
+    });
+  });
 
   it('learns at most the daily limit, then reviews it all ten minutes later', () => {
     let t = T0;

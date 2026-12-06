@@ -203,9 +203,21 @@ export interface Summary {
   nextDue?: string;
 }
 
+/**
+ * A card missed in the item just ended (DIRECTIVES.md 1.12 §6): the position after your move and
+ * the position after the move you played, each as the positions from the start to it, with a label.
+ */
+export interface MissView {
+  yours: { text: string; path: PositionKey[] };
+  played: { text: string; path: PositionKey[] };
+}
+
 export interface DrillView {
-  /** `error`: stopped after a write failed (`stop`); it takes no more moves. */
-  status: 'running' | 'line-ends' | 'finished' | 'error';
+  /**
+   * `misses`: the item has ended with misses, shown until `continue`. `error`: stopped after a
+   * write failed (`stop`); it takes no more moves.
+   */
+  status: 'running' | 'line-ends' | 'misses' | 'finished' | 'error';
   board: BoardView;
   /** Waiting for your move on the board. */
   prompt?: PromptView;
@@ -221,11 +233,13 @@ export interface DrillView {
   /** Why a lesson's line ends, and the next lesson in order. */
   lineEnds?: { why: string; next?: string };
   /**
-   * The position on the board for the Wikibooks panel: the positions from the start to it, the
-   * board's last. Only when the panel may show (`explainable`): never at a prompt where you must
-   * find your own move until it is answered or revealed (DIRECTIVES.md 1.10 §5.3).
+   * The position for the Wikibooks panel of a lesson, as the positions from the start to it: at an
+   * introduction, the position after the move shown; where a lesson's line ends, the position on
+   * the board (after its last move). Never in a review (DIRECTIVES.md 1.10 §5.3, 1.12 §6).
    */
   explain?: { path: PositionKey[] };
+  /** The item's misses, once it has ended (status `misses`) or the session stopped (`error`). */
+  misses?: MissView[];
   /** Asked cards left in the session (learning-step cards still to come are not counted). */
   left: number;
   summary?: Summary;
@@ -307,6 +321,8 @@ export class DrillSession {
   private seq = 0;
   /** The positions from the start to the one on the board (see `track`). */
   private path: PositionKey[] = [START];
+  /** The cards missed (revealed) in the current item. */
+  private misses: MissView[] = [];
 
   /** Builds the session at `now` (DIRECTIVES.md §5.3) and starts its first item. */
   constructor(input: DrillInput, now: number) {
@@ -334,24 +350,39 @@ export class DrillSession {
     if (this.order) view.order = this.order;
     if (this.lineEnds) view.lineEnds = this.lineEnds;
     if (this.summary) view.summary = this.summary;
-    if (this.explainable()) view.explain = { path: [...this.path] };
+    const explain = this.explainPath();
+    if (explain) view.explain = { path: explain };
+    if ((this.status === 'misses' || this.status === 'error') && this.misses.length > 0) view.misses = [...this.misses];
     return view;
   }
 
   /**
-   * Whether the position on the board may be explained (Wikibooks excerpt or game-data line):
-   * during an introduction (the move is shown anyway), after a reveal, and where a lesson's line
-   * ends. Not at a `due`, `check` or `follow-up` prompt still to be answered, nor while its move
-   * waits for evaluations or for the slip answer: an excerpt or the most played move could give
-   * the answer away (DIRECTIVES.md 1.10 §5.3). After a correct answer the board is already on the
-   * next prompt.
+   * The lesson position to explain (Wikibooks excerpt or game-data line): at an introduction, the
+   * position after the move shown (learning 1…c5 shows the page after 1…c5); where a lesson's line
+   * ends, the position on the board. Nothing at a `due`, `check` or `follow-up` prompt, answered or
+   * not: an excerpt could name the answer or the moves of later cards in the item (DIRECTIVES.md
+   * 1.10 §5.3, 1.12 §6); a review's misses are shown once the item has ended (`misses`).
    */
-  private explainable(): boolean {
-    if (this.status === 'line-ends') return true;
+  private explainPath(): PositionKey[] | undefined {
+    if (this.status === 'line-ends') return [...this.path];
     const r = this.runner;
     const prompt = r && currentPrompt(r);
-    if (this.status !== 'running' || !r || !prompt) return false;
-    return prompt.mode === 'new' || r.revealed;
+    const show = this.prompt?.show;
+    if (this.status !== 'running' || !prompt || prompt.mode !== 'new' || !show || this.checking) return undefined;
+    const after = playFromKey(prompt.key, show.uci)?.to;
+    return after === undefined ? undefined : [...this.path, after];
+  }
+
+  /** Records a miss at `key` (the board's position, last on `path`): your move `accepted`, the move `played`. */
+  private recordMiss(key: PositionKey, accepted: string | undefined, played: string): void {
+    const ply = this.path.length - 1;
+    const yours = accepted === undefined ? undefined : playFromKey(key, accepted);
+    const theirs = playFromKey(key, played);
+    if (!yours || !theirs) return;
+    this.misses.push({
+      yours: { text: `Your move ${moveText(ply, yours.san)}`, path: [...this.path, yours.to] },
+      played: { text: `You played ${moveText(ply, theirs.san)}`, path: [...this.path, theirs.to] },
+    });
   }
 
   /**
@@ -457,12 +488,18 @@ export class DrillSession {
     return this.apply(result.effects, now, r.index);
   }
 
-  /** On from the "Line ends" panel to the next item. */
+  /** On from the "Line ends" panel, or from the item's misses, to the next item. */
   continue(now: number): Write[] {
+    const writes: Write[] = [];
+    if (this.status === 'misses') {
+      this.status = 'running';
+      this.misses = [];
+      this.afterItem(now, writes);
+      return writes;
+    }
     if (this.status !== 'line-ends') return [];
     this.status = 'running';
     delete this.lineEnds;
-    const writes: Write[] = [];
     this.nextItem(now, writes);
     return writes;
   }
@@ -576,6 +613,7 @@ export class DrillSession {
         this.board = { ...this.board, fen: effect.key, arrow: squares(effect.accepted[0] ?? '') };
         delete this.board.lastMove;
         this.track(effect.key);
+        this.recordMiss(effect.key, effect.accepted[0], effect.played);
         this.reveal = {
           moves: effect.accepted.map((uci) => playFromKey(effect.key, uci)?.san ?? uci),
           sound: this.sound.get(`${effect.key} ${effect.played}`) ?? false,
@@ -626,7 +664,19 @@ export class DrillSession {
     if (item) this.retries.push(item);
   }
 
+  /** The item has ended: its misses first, if any, until `continue`. */
   private finishItem(now: number, writes: Write[]): void {
+    if (this.misses.length > 0) {
+      this.status = 'misses';
+      delete this.prompt;
+      delete this.info;
+      return;
+    }
+    this.afterItem(now, writes);
+  }
+
+  /** After an item (and its misses): where a lesson's line ends, else the next item. */
+  private afterItem(now: number, writes: Write[]): void {
     const ends = this.item?.kind === 'lesson-intro' ? this.lessonEnd(this.item) : undefined;
     if (ends) {
       this.status = 'line-ends';
@@ -659,6 +709,7 @@ export class DrillSession {
     this.item = item;
     this.board = { fen: START, orientation: item.side, version: this.board.version + 1 };
     this.path = [START];
+    this.misses = [];
     const result = startItem(item, now);
     this.runner = result.state;
     for (const effect of result.effects) this.effect(effect, now, 0, writes);

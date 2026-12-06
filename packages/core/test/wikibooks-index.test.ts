@@ -59,6 +59,18 @@ describe('the committed Wikibooks index', () => {
     }
   });
 
+  it("numbers each title's moves by ply: number = ply / 2 + 1, and \"...\" only on Black's moves", () => {
+    for (const page of index.pages) {
+      const segments = page.title.split('/').slice(1);
+      for (const [ply, segment] of segments.entries()) {
+        const match = /^(\d+)\.(\.\.)?/.exec(segment);
+        expect(match, page.title).not.toBeNull();
+        expect(Number(match?.[1]), `${page.title} at ply ${ply}`).toBe(Math.floor(ply / 2) + 1);
+        expect(match?.[2] !== undefined, `${page.title} at ply ${ply}`).toBe(ply % 2 === 1);
+      }
+    }
+  });
+
   it('is sorted by key, then title, with no title twice', () => {
     for (let i = 1; i < index.pages.length; i++) {
       expect(comparePages(index.pages[i - 1]!, index.pages[i]!), index.pages[i]!.title).toBeLessThan(0);

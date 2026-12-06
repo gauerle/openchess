@@ -14,7 +14,7 @@ import { comparePages, PREFIX, SOURCE, titleKey, type IndexPage, type WikibooksI
  */
 
 const API = 'https://en.wikibooks.org/w/api.php';
-const AGENT = 'OpeningTrainer/0.1 (open-source chess opening trainer)';
+const AGENT = 'OpeningTrainer/0.1 (open-source chess opening trainer; https://github.com/gauerle/openchess)';
 
 interface ApiPage {
   title: string;

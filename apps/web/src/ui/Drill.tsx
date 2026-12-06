@@ -16,7 +16,7 @@ import { evaluator } from '../services/evals';
 import { Board } from './Board';
 import { errorMessage } from './error-message';
 import { Summary } from './Summary';
-import { WikibooksPanel } from './WikibooksPanel';
+import { MissesPanel, useWikibooksIndex, WikibooksPanel } from './WikibooksPanel';
 
 interface DrillProps {
   data: OpeningData;
@@ -111,6 +111,7 @@ function DrillScreen({ view, log }: DrillScreenProps) {
     return () => checks.unmount();
   }, [checks]);
 
+  const wikiIndex = useWikibooksIndex();
   const v = session.view;
   const board = v.board;
   const dests = useMemo(() => legalDests(board.fen), [board.fen]);
@@ -165,9 +166,19 @@ function DrillScreen({ view, log }: DrillScreenProps) {
             </>
           )}
         </div>
-        {/* Outside the live region: an excerpt is too long to announce on every move. Hidden at a
-            prompt still to be answered (DIRECTIVES.md 1.10 §5.3), see `DrillView.explain`. */}
-        {!stopped && v.explain && <WikibooksPanel data={view.data} path={v.explain.path} />}
+        {/* Outside the live region: an excerpt is too long to announce on every move. Lessons
+            only; a review's misses once its item has ended (DIRECTIVES.md 1.10 §5.3, 1.12 §6). */}
+        {!stopped && v.explain && <WikibooksPanel data={view.data} index={wikiIndex} path={v.explain.path} />}
+        {v.misses && <MissesPanel data={view.data} index={wikiIndex} misses={v.misses} />}
+        {v.status === 'misses' && (
+          <button
+            type="button"
+            onClick={() => run.current(() => session.continue(now()))}
+            className="rounded bg-amber-700 px-4 py-2 text-white hover:bg-amber-800"
+          >
+            Continue
+          </button>
+        )}
       </div>
     </section>
   );

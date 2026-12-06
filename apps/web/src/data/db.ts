@@ -2,7 +2,7 @@ import type { AcceptedEntry, LogEntry, Pick, PositionKey } from '@opening-traine
 import Dexie, { type EntityTable, type Table } from 'dexie';
 import type { Settings } from './settings';
 
-/** A Wikibooks excerpt kept for offline use (filled in Task 14). */
+/** A Wikibooks excerpt kept for offline use (Task 14). */
 export interface Explanation {
   title: string;
   url: string;
@@ -10,6 +10,8 @@ export interface Explanation {
   excerpt: string;
   lastrevid: number;
   fetched: number;
+  /** The excerpt parser's version (`PARSER_VERSION` in `services/wikibooks.ts`); absent in Task 14's first records. */
+  parser?: number;
 }
 
 export type StoredLogEntry = LogEntry & { id?: number };

@@ -4,8 +4,16 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Explanation } from '../data/db';
 import {
   createWikibooks,
+  EXCERPT_CHARS,
   excerptFrom,
+  ExplanationLoader,
   explainPosition,
+  MAX_AGE_MS,
+  missExplanations,
+  pageText,
+  PARSER_VERSION,
+  REQUEST_TIMEOUT_MS,
+  SHORT_EXCERPT_CHARS,
   historyUrl,
   pageFor,
   pageUrl,
@@ -46,26 +54,61 @@ const index: WikibooksIndex = {
   pages: [P1, P2, P3],
 };
 
+/** No lead: the first section is empty (only a sub-heading under it), the second has text. */
 const EXTRACT = [
   '',
-  'Lead sentence.',
-  '',
   '== Heading one ==',
+  '',
+  '=== Heading two ===',
   'Sentence one. Sentence two.',
   '',
   '',
   'Sentence three.',
   '',
-  '=== Heading two ===',
-  'Sentence four.',
-  '',
   '== Heading three ==',
-  'Sentence five.',
+  'Sentence four.',
 ].join('\n');
 
+const EXCERPT = 'Sentence one. Sentence two.\n\nSentence three.';
+
+describe('pageText', () => {
+  it('takes the lead when the page has one', () => {
+    expect(pageText('Lead one. Lead two.\n\n== Heading ==\nSentence one.')).toBe('Lead one. Lead two.');
+  });
+
+  it('takes the lead of a page with no heading', () => {
+    expect(pageText('\nSentence one.\n\nSentence two.\n')).toBe('Sentence one.\n\nSentence two.');
+  });
+
+  it('with no lead, takes the first section with text, whatever its level', () => {
+    expect(pageText(EXTRACT)).toBe(EXCERPT);
+  });
+
+  it('skips tables, statistics and lists of links', () => {
+    const skipped = ['Theory table', 'Statistics', 'References', 'See also', 'External links', 'Further reading'];
+    const text = [...skipped.flatMap((h) => [`== ${h} ==`, 'Not this.']), '== Heading ==', 'Sentence one.'].join('\n');
+    expect(pageText(text)).toBe('Sentence one.');
+    expect(pageText(skipped.flatMap((h) => [`== ${h} ==`, 'Not this.']).join('\n'))).toBe('');
+  });
+
+  it('is empty for a page that is only a heading and a sub-heading', () => {
+    expect(pageText('== Heading one ==\n\n=== Heading two ===\n')).toBe('');
+    expect(excerptFrom('== Heading one ==\n\n=== Heading two ===\n')).toBe('');
+  });
+});
+
 describe('excerptFrom', () => {
-  it('takes the text after the first heading, up to the next heading', () => {
-    expect(excerptFrom(EXTRACT)).toBe('Sentence one. Sentence two.\n\nSentence three.');
+  it('keeps a short text whole', () => {
+    expect(excerptFrom(EXTRACT)).toBe(EXCERPT);
+  });
+
+  it('stops at about 300 characters, at a sentence end', () => {
+    const sentence = 'Word '.repeat(19) + 'end.';
+    const text = `== Heading ==\n${Array.from({ length: 5 }, () => sentence).join(' ')}`;
+    const excerpt = excerptFrom(text);
+    expect(excerpt).toBe(Array.from({ length: 3 }, () => sentence).join(' '));
+    expect(excerpt.length).toBeLessThanOrEqual(EXCERPT_CHARS);
+    expect(excerptFrom(text, SHORT_EXCERPT_CHARS)).toBe(sentence);
   });
 
   it('cuts at the last sentence end that fits', () => {
@@ -73,19 +116,28 @@ describe('excerptFrom', () => {
     expect(excerptFrom(EXTRACT, 20)).toBe('Sentence one.');
   });
 
-  it('does not end a sentence at a numbered item', () => {
-    const text = '== Heading ==\nStep 1. Then one more. And a last one.';
-    expect(excerptFrom(text, 25)).toBe('Step 1. Then one more.');
-    expect(excerptFrom(text, 15)).toBe('Step 1. Then…');
-  });
-
-  it('cuts at a word with an ellipsis when no sentence end fits', () => {
+  it('cuts mid-sentence, at a word with an ellipsis, only when the first sentence is longer', () => {
     expect(excerptFrom('== Heading ==\nWordone wordtwo wordthree wordfour.', 20)).toBe('Wordone wordtwo…');
   });
 
-  it('is empty when the text has no heading or nothing under it', () => {
-    expect(excerptFrom('Sentence one.')).toBe('');
-    expect(excerptFrom('== Heading one ==\n\n== Heading two ==\nSentence one.')).toBe('');
+  describe('is not fooled by marks that do not end a sentence', () => {
+    const cases: [string, string][] = [
+      ['a numbered item', 'Step 1. Then one more. And a last one.'],
+      ['a move number with dots', 'Then 3... Nf6 comes. And a last one.'],
+      ['an ellipsis', 'Then... and so on. And a last one.'],
+      ['!?', 'Then x!? comes here. And a last one.'],
+      ['?!', 'Then x?! comes here. And a last one.'],
+      ['!!', 'Then x!! comes here. And a last one.'],
+      ['??', 'Then x?? comes here. And a last one.'],
+      ['e.g.', 'Then e.g. this one. And a last one.'],
+      ['i.e.', 'Then i.e. this one. And a last one.'],
+    ];
+    for (const [name, text] of cases) {
+      it(name, () => {
+        const first = text.slice(0, text.indexOf('. And') + 1);
+        expect(excerptFrom(`== Heading ==\n${text}`, first.length + 5)).toBe(first);
+      });
+    }
   });
 });
 
@@ -154,7 +206,44 @@ describe('explainPosition', () => {
       nearest: P2,
       gameData: 'Next move at your level: 2…d6 in 100% of games (from game data)',
     });
-    expect(explainPosition(undefined, data, [K0])).toEqual({ kind: 'none' });
+    expect(explainPosition(index, data, [K0])).toEqual({ kind: 'none' });
+  });
+
+  it('is unavailable, with the game-data line, when the index could not be loaded', () => {
+    expect(explainPosition(undefined, data, [K0, K1, K2])).toEqual({
+      kind: 'unavailable',
+      gameData: 'Next move at your level: 2.Nf3 in 100% of games (from game data)',
+    });
+  });
+});
+
+describe('missExplanations', () => {
+  const data = openingDataFromRows([], [], []);
+  const K2b = key(['e4', 'e5']);
+  const P2b = page('Chess Opening Theory/1. e4/1...e5', K2b, 3000);
+
+  it('gives your move, then the move you played', () => {
+    expect(missExplanations({ ...index, pages: [P1, P2, P2b] }, data, [K0, K1, K2], [K0, K1, K2b])).toEqual({
+      yours: { kind: 'page', page: P2 },
+      played: { kind: 'page', page: P2b },
+    });
+  });
+
+  it('gives the nearest page for the move you played when it has none of its own', () => {
+    // Your move's page is P2; the move you played has no page, its nearest is P1.
+    const elsewhere = key(['e4', 'e6']);
+    expect(missExplanations(index, data, [K0, K1, K2], [K0, K1, elsewhere])).toEqual({
+      yours: { kind: 'page', page: P2 },
+      played: { kind: 'none', nearest: P1 },
+    });
+  });
+
+  it('leaves out the move you played when it would show the same page', () => {
+    // Neither move has a page: both nearest pages are P1.
+    expect(missExplanations(index, data, [K0, K1, key(['e4', 'd5'])], [K0, K1, key(['e4', 'e6'])])).toEqual({
+      yours: { kind: 'none', nearest: P1 },
+    });
+    expect(missExplanations(undefined, data, [K0, K1, K2], [K0, K1, K2b])).toEqual({ yours: { kind: 'unavailable' } });
   });
 });
 
@@ -176,8 +265,11 @@ function fake(respond: (url: string) => Promise<Response> = async (url) => new R
     },
   };
   const fetch = vi.fn((url: string, _init?: RequestInit) => respond(url));
-  return { deps: { fetch, store, now: () => T0 }, fetch, stored };
+  return { deps: { fetch, store, now: () => clock.now }, fetch, stored };
 }
+
+/** The fakes' clock: `T0` unless a test moves it. */
+const clock = { now: T0 };
 
 function titleOf(url: string): string {
   return new URL(url).searchParams.get('titles') ?? '';
@@ -191,9 +283,10 @@ describe('explanationFor', () => {
       title: P2.title,
       url: pageUrl(P2.title),
       historyUrl: historyUrl(P2.title),
-      excerpt: 'Sentence one. Sentence two.\n\nSentence three.',
+      excerpt: EXCERPT,
       lastrevid: 42,
       fetched: T0,
+      parser: PARSER_VERSION,
     };
     expect(await wikibooks.explanationFor(index, [K0, K1, K2])).toEqual(expected);
     expect(f.fetch).toHaveBeenCalledTimes(1);
@@ -204,7 +297,9 @@ describe('explanationFor', () => {
     expect(params.get('prop')).toBe('extracts|info');
     expect(params.get('explaintext')).toBe('1');
     expect(params.get('titles')).toBe(P2.title);
-    expect(new Headers(init.headers).get('Api-User-Agent')).toBe('OpeningTrainer/0.1 (open-source chess opening trainer)');
+    expect(new Headers(init.headers).get('Api-User-Agent')).toBe(
+      'OpeningTrainer/0.1 (open-source chess opening trainer; https://github.com/gauerle/openchess)',
+    );
     expect(f.stored.get(P2.title)).toEqual(expected);
   });
 
@@ -265,6 +360,109 @@ describe('explanationFor', () => {
     }
   });
 
+  it('aborts a request that has not answered in 10 s', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const f = fake();
+      f.fetch.mockImplementation(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_, reject) => {
+            signal = init?.signal ?? undefined;
+            signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+          }),
+      );
+      const result = createWikibooks(f.deps).explanationFor(index, [K0, K1, K2]);
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      await expect(result).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches a kept page again after 30 days, and keeps the old text when that fails', async () => {
+    const f = fake();
+    await createWikibooks(f.deps).explanationFor(index, [K0, K1, K2]);
+    try {
+      clock.now = T0 + MAX_AGE_MS;
+      await createWikibooks(f.deps).explanationFor(index, [K0, K1, K2]);
+      expect(f.fetch).toHaveBeenCalledTimes(1);
+      clock.now = T0 + MAX_AGE_MS + 1;
+      f.fetch.mockImplementationOnce(async () => {
+        throw new TypeError('Failed to fetch');
+      });
+      expect((await createWikibooks(f.deps).explanationFor(index, [K0, K1, K2]))?.fetched).toBe(T0);
+      expect(f.fetch).toHaveBeenCalledTimes(2);
+      const renewed = await createWikibooks(f.deps).explanationFor(index, [K0, K1, K2]);
+      expect(renewed?.fetched).toBe(T0 + MAX_AGE_MS + 1);
+      expect(f.stored.get(P2.title)?.fetched).toBe(T0 + MAX_AGE_MS + 1);
+    } finally {
+      clock.now = T0;
+    }
+  });
+
+  it('treats a record from another parser version, or one with no text, as missing', async () => {
+    for (const old of [{ parser: undefined }, { parser: PARSER_VERSION - 1 }, { excerpt: '' }]) {
+      const f = fake();
+      f.stored.set(P2.title, { title: P2.title, url: '', historyUrl: '', excerpt: 'Old.', lastrevid: 1, fetched: T0, parser: PARSER_VERSION, ...old });
+      expect((await createWikibooks(f.deps).explanationFor(index, [K0, K1, K2]))?.excerpt).toBe(EXCERPT);
+      expect(f.fetch).toHaveBeenCalledTimes(1);
+      expect(f.stored.get(P2.title)?.parser).toBe(PARSER_VERSION);
+    }
+  });
+
+  it('never stores a page with no text to quote, and does not ask again this session', async () => {
+    const f = fake(async (url) => new Response(body(titleOf(url), '== Heading one ==\n\n=== Heading two ===\n')));
+    const wikibooks = createWikibooks(f.deps);
+    expect((await wikibooks.explanationFor(index, [K0, K1, K2]))?.excerpt).toBe('');
+    expect(f.stored.size).toBe(0);
+    expect((await wikibooks.explanationFor(index, [K0, K1, K2]))?.excerpt).toBe('');
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a queued request nobody wants any more, but not one in flight', async () => {
+    const pending: (() => void)[] = [];
+    const f = fake(
+      (url) =>
+        new Promise<Response>((resolve) => {
+          pending.push(() => resolve(new Response(body(titleOf(url)))));
+        }),
+    );
+    const wikibooks = createWikibooks(f.deps);
+    const inFlight = new AbortController();
+    const queued = new AbortController();
+    const first = wikibooks.explanationFor(index, [K0, K1], inFlight.signal);
+    const second = wikibooks.explanationFor(index, [K0, K1, K2], queued.signal);
+    const third = wikibooks.explanationFor(index, [K0, K1, K2, K4]);
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(1));
+    inFlight.abort();
+    queued.abort();
+    const [, init] = f.fetch.mock.calls[0]! as [string, RequestInit];
+    expect(init.signal?.aborted).toBe(false);
+    pending.shift()?.();
+    expect((await first)?.title).toBe(P1.title);
+    // The second (P2) is still wanted by the third (same page): it is fetched once.
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(2));
+    pending.shift()?.();
+    expect((await third)?.title).toBe(P2.title);
+    await second;
+
+    // Wanted by nobody by its turn: never requested.
+    const dropped = new AbortController();
+    const blocking = wikibooks.explanation('Chess Opening Theory/blocking');
+    const gone = wikibooks.explanation('Chess Opening Theory/gone', dropped.signal);
+    await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(3));
+    dropped.abort();
+    pending.shift()?.();
+    await blocking;
+    await expect(gone).resolves.toBeUndefined();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(f.fetch.mock.calls.map(([url]) => titleOf(url as string))).toEqual([P1.title, P2.title, 'Chess Opening Theory/blocking']);
+  });
+
   it('still answers when the store fails', async () => {
     const f = fake();
     const broken: ExplanationStore = {
@@ -283,5 +481,35 @@ describe('explanationFor', () => {
     const f = fake();
     await expect(createWikibooks(f.deps).explanationFor(index, [K0])).resolves.toBeUndefined();
     expect(f.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExplanationLoader', () => {
+  it('shows only the latest load, and nothing after it stops', async () => {
+    const resolvers = new Map<string, (e: Explanation) => void>();
+    const signals = new Map<string, AbortSignal | undefined>();
+    const service = {
+      explanation: (title: string, signal?: AbortSignal) => {
+        signals.set(title, signal);
+        return new Promise<Explanation | undefined>((resolve) => resolvers.set(title, resolve));
+      },
+      explanationFor: async () => undefined,
+    };
+    const shown: string[] = [];
+    const loader = new ExplanationLoader(service, (title) => shown.push(title));
+    const result = (title: string): Explanation => ({ title, url: '', historyUrl: '', excerpt: 'Sentence one.', lastrevid: 1, fetched: T0 });
+    loader.load(P1.title);
+    loader.load(P2.title);
+    // The first load was replaced: its request is no longer wanted and its result is dropped.
+    expect(signals.get(P1.title)?.aborted).toBe(true);
+    resolvers.get(P1.title)?.(result(P1.title));
+    resolvers.get(P2.title)?.(result(P2.title));
+    await vi.waitFor(() => expect(shown).toEqual([P2.title]));
+    loader.load(P1.title);
+    loader.stop();
+    expect(signals.get(P1.title)?.aborted).toBe(true);
+    resolvers.get(P1.title)?.(result(P1.title));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(shown).toEqual([P2.title]);
   });
 });

@@ -55,9 +55,10 @@ async function playMove(page: Page, uci: string): Promise<void> {
 /**
  * Runs a drill session to its summary: plays each shown move (read from `data-uci` on the
  * prompt) and remembers it by position, then answers every other prompt with the move shown
- * there earlier. Clicks "Continue" where a lesson's line ends.
+ * there earlier. Clicks "Continue" where a lesson's line ends or after an item's misses, after
+ * `beforeContinue` has checked the page.
  */
-async function runSession(page: Page, known: Map<string, string>): Promise<void> {
+async function runSession(page: Page, known: Map<string, string>, beforeContinue?: () => Promise<void>): Promise<void> {
   const summary = page.getByRole('heading', { name: 'Session summary' });
   const prompt = page.getByTestId('prompt');
   const next = page.getByRole('button', { name: 'Continue' });
@@ -65,6 +66,7 @@ async function runSession(page: Page, known: Map<string, string>): Promise<void>
     await expect(summary.or(prompt).or(next).first()).toBeVisible();
     if (await summary.isVisible()) return;
     if (await next.isVisible()) {
+      await beforeContinue?.();
       await next.click();
       continue;
     }
@@ -120,10 +122,15 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   await expect(page.getByText('0 cards due')).toBeVisible();
   await page.getByRole('link', { name: 'Start session' }).click();
 
-  // An introduction shows the Wikibooks excerpt of the position on the board, with its credit.
+  // A lesson shows the Wikibooks page of the position after the move it teaches: learning 1…c5,
+  // the Sicilian page, shortened, with its credit.
   await expect(page.getByTestId('prompt')).toHaveAttribute('data-mode', 'new');
+  await expect(page.getByTestId('prompt')).toContainText('Play 1…c5');
   await expect(page.getByTestId('wikibooks-excerpt')).toHaveText('Sentence one. Sentence two.');
+  await expect(page.getByTestId('wikibooks-credit')).toContainText('Shortened from Wikibooks:');
   await expect(page.getByTestId('wikibooks-credit')).toContainText('CC BY-SA 4.0');
+  await expect(page.getByTestId('wikibooks-credit').getByRole('link').first()).toHaveText('Chess Opening Theory/1. e4/1...c5');
+  await expect(page.getByRole('link', { name: 'Read more on Wikibooks' })).toBeVisible();
   await expect(page.getByTestId('wikibooks-credit').getByRole('link', { name: 'history' })).toHaveAttribute(
     'href',
     /action=history$/,
@@ -163,10 +170,21 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   await expect(page.getByTestId('wikibooks')).toHaveCount(0);
   await page.getByRole('button', { name: 'Show my move' }).click();
   await expect(page.getByText(`Your move here is ${playFromKey(card as PositionKey, mine)?.san}`, { exact: true })).toBeVisible();
-  // Revealed: now the card's position is explained.
-  await expect(page.getByTestId('wikibooks-excerpt').or(page.getByText('No explanation for this position.'))).toBeVisible();
+  // Nothing at the reveal either: later cards of the item are still to be answered.
+  await expect(page.getByTestId('wikibooks')).toHaveCount(0);
 
-  await runSession(page, known);
+  // Once the item has ended, before "Continue": the explanation of your move (the page after it,
+  // or the nearest one). The move you played follows when its page differs (unit-tested).
+  const mineText = new RegExp(`^Your move \\d+…${playFromKey(card as PositionKey, mine)?.san}$`);
+  let checked = false;
+  await runSession(page, known, async () => {
+    if (checked) return;
+    checked = true;
+    const miss = page.getByRole('region', { name: mineText });
+    await expect(miss).toBeVisible();
+    await expect(miss.getByTestId('wikibooks-excerpt').or(miss.getByText('No explanation for this position.')).first()).toBeVisible();
+  });
+  expect(checked).toBe(true);
   await expect(page.getByTestId('reviewed')).toHaveText(String(learned));
   await expect(page.getByTestId('failed')).toHaveText('1');
 });
