@@ -24,12 +24,15 @@ import { DrillWriter } from './data/drill-writer';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
 import { buildView } from './data/repertoire-store';
+import { createEvaluator } from './services/evals';
+import { createEngine } from './services/stockfish';
 import { defaultSettings, repertoireSettings, type Settings } from './data/settings';
 import {
   DrillSession,
   dueInText,
   moveText,
   nextDueAt,
+  revealText,
   sessionSettings,
   todayCounts,
   type DrillInput,
@@ -78,6 +81,14 @@ function answerAll(
 }
 
 const logs = (writes: Write[]): LogEntry[] => writes.flatMap((w) => (w.kind === 'log' ? [w.entry] : []));
+
+/** A move whose evaluations are not all in the bundle waits for them; here none come (offline). */
+function missOffline(session: DrillSession, uci: string, at: number): Write[] {
+  expect(session.move(uci, at)).toEqual([]);
+  const request = session.evaluationRequest;
+  if (!request) throw new Error(`the move ${uci} does not wait for evaluations`);
+  return session.evaluated(request.id, undefined, undefined, at);
+}
 
 describe('formatting', () => {
   it('numbers moves by ply', () => {
@@ -187,10 +198,10 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
   const pick: Pick = { id: 1, side: 'white', eco: 'C50', name: 'Line 1', sans: line };
   const settings: Settings = defaultSettings;
 
-  function input(log: LogEntry[] = [], accepted = new Map<PositionKey, AcceptedEntry>()): DrillInput {
-    const rep = buildRepertoire(data, noNames, [pick], accepted, repertoireSettings(settings));
+  function input(log: LogEntry[] = [], accepted = new Map<PositionKey, AcceptedEntry>(), d: OpeningData = data): DrillInput {
+    const rep = buildRepertoire(d, noNames, [pick], accepted, repertoireSettings(settings));
     const lessons = splitLessons(rep, () => undefined, settings.lessonLength);
-    return { data, rep, lessons, picks: [pick], accepted, settings, log, dayStartOffset: OFFSET };
+    return { data: d, rep, lessons, picks: [pick], accepted, settings, log, dayStartOffset: OFFSET };
   }
 
   it('introduces a lesson move by move, then quizzes it, writing the log and the accepted moves', () => {
@@ -313,7 +324,8 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     const writes = session.answer(false, ++t);
     expect(logs(writes).map((e) => [e.cardKey, e.move, e.grade, e.flags])).toEqual([[k(2), 'b1c3', 'again', []]]);
     // The facts stay with the answer.
-    expect(session.view).toMatchObject({ order: lines, reveal: ['Nf3'] });
+    expect(session.view).toMatchObject({ order: lines, reveal: { moves: ['Nf3'], sound: true } });
+    expect(revealText(session.view.reveal!)).toBe('OK — but your move here is Nf3');
     session.move('g1f3', ++t);
     expect(session.view.order).toBeUndefined();
   });
@@ -326,8 +338,15 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     const session = new DrillSession(inp, t);
     expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
     expect(session.move('e2e4', ++t)).toHaveLength(1);
-    // 2.d4 is not in the data: no evaluation, so not sound and no order check.
+    // 2.d4 is not in the data: it waits for the evaluation chain, with no prompt meanwhile.
     expect(session.move('d2d4', ++t)).toEqual([]);
+    expect(session.view).toMatchObject({ checking: true, board: { fen: key(['e4', 'e5', 'd4']), lastMove: ['d2', 'd4'] } });
+    expect(session.view.prompt).toBeUndefined();
+    expect(session.view.slip).toBeUndefined();
+    expect(session.evaluationRequest).toEqual({ id: 1, keys: [k(2), key(['e4', 'e5', 'd4'])] });
+    // No evaluation anywhere: not sound, so no order check.
+    expect(session.evaluated(1, undefined, undefined, ++t)).toEqual([]);
+    expect(session.view.checking).toBeUndefined();
     expect(session.view).toMatchObject({ slip: { played: 'd4' } });
     expect(session.view.prompt).toBeUndefined();
     expect(session.view.order).toBeUndefined();
@@ -336,7 +355,8 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
 
     const failed = session.answer(false, ++t);
     expect(logs(failed).map((e) => [e.cardKey, e.move, e.grade, e.flags])).toEqual([[k(2), 'd2d4', 'again', []]]);
-    expect(session.view.reveal).toEqual(['Nf3']);
+    expect(session.view.reveal).toEqual({ moves: ['Nf3'], sound: false });
+    expect(revealText(session.view.reveal!)).toBe('Your move here is Nf3');
     expect(session.view.board).toMatchObject({ fen: k(2), arrow: ['g1', 'f3'] });
     // The answer must be played to go on; it is not logged.
     expect(session.move('f1c4', ++t)).toEqual([]);
@@ -352,12 +372,126 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.summary).toMatchObject({ reviewed: 3, learned: 0, failed: 1 });
   });
 
-  it('a slip retries the card: right on the retry is Hard with the slip flag', () => {
+  it('a move judged sound by an evaluation from outside the bundle gets the move-order check and a soft fail', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    expect(session.move('d2d4', ++t)).toEqual([]);
+    const request = session.evaluationRequest!;
+    // +0.35 after 2.d4 (cloud or Stockfish) against +0.4 before it: sound. No reply in the data
+    // leads back, so the order matters: the facts, then the slip offer.
+    expect(session.evaluated(request.id, { cp: 40, depth: 30 }, { cp: 35, depth: 40 }, ++t)).toEqual([]);
+    expect(session.view).toMatchObject({ order: ['Engine: +0.4 after 2.Nf3 (from game data)'], slip: { played: 'd4' } });
+    expect(logs(session.answer(false, ++t)).map((e) => [e.cardKey, e.grade, e.flags])).toEqual([[k(2), 'again', []]]);
+    expect(revealText(session.view.reveal!)).toBe('OK — but your move here is Nf3');
+  });
+
+  it('a move judged unsound by an evaluation from outside the bundle gets the neutral answer', () => {
     const log = learnedLog();
     let t = T0 + 10 * DAY;
     const session = new DrillSession(input(log), t);
     session.move('e2e4', ++t);
     session.move('d2d4', ++t);
+    session.evaluated(session.evaluationRequest!.id, { cp: 40, depth: 30 }, { cp: -200, depth: 16 }, ++t);
+    expect(session.view.order).toBeUndefined();
+    expect(logs(session.answer(false, ++t)).map((e) => e.grade)).toEqual(['again']);
+    expect(revealText(session.view.reveal!)).toBe('Your move here is Nf3');
+  });
+
+  it('with no evaluation anywhere (bundle, cloud and Stockfish all fail), a miss is Again with the neutral answer', async () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const evaluate = createEvaluator({
+      now: () => t,
+      fetch: vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))),
+      engine: createEngine(() => {
+        throw new ReferenceError('Worker is not defined');
+      }),
+    });
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    expect(session.move('d2d4', ++t)).toEqual([]);
+    const request = session.evaluationRequest!;
+    const [best, after] = await Promise.all(request.keys.map((k) => evaluate(data, k)));
+    expect(best).toEqual({ cp: 40, depth: 30 });
+    expect(after).toBeUndefined();
+    expect(session.evaluated(request.id, best, after, ++t)).toEqual([]);
+    expect(session.view.order).toBeUndefined();
+    expect(logs(session.answer(false, ++t)).map((e) => [e.cardKey, e.move, e.grade])).toEqual([[k(2), 'd2d4', 'again']]);
+    expect(revealText(session.view.reveal!)).toBe('Your move here is Nf3');
+  });
+
+  it('takes no moves while a move waits for its evaluations, and drops a result for another move or after a stop', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    session.move('d2d4', ++t);
+    const request = session.evaluationRequest!;
+    const version = session.view.board.version;
+    expect(session.move('g1f3', ++t)).toEqual([]);
+    expect(session.view.board).toMatchObject({ fen: key(['e4', 'e5', 'd4']), version: version + 1 });
+    expect(session.answer(false, ++t)).toEqual([]);
+    expect(session.evaluated(request.id + 1, undefined, undefined, ++t)).toEqual([]);
+    expect(session.view.checking).toBe(true);
+
+    session.stop();
+    expect(session.evaluationRequest).toBeUndefined();
+    expect(session.evaluated(request.id, undefined, undefined, ++t)).toEqual([]);
+    expect(session.view.status).toBe('error');
+    expect(session.view.checking).toBeUndefined();
+    expect(session.view.slip).toBeUndefined();
+    expect(session.view.reveal).toBeUndefined();
+  });
+
+  it('a move that waits is graded when it was made; the prompt after it is timed from when it is shown', () => {
+    // 2.Bc4 has no evaluation in this bundle.
+    const rows = positions.map((row): PositionRow => (row[0] === afterBc4 ? [afterBc4, 1000, null, null, null] : row));
+    const inp = input([], undefined, openingDataFromRows([['time_control', 'rapid']], rows, moves));
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    session.move('e2e4', ++t);
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    session.continue(++t);
+    session.move('e2e4', ++t);
+    expect(session.move('f1c4', ++t)).toEqual([]);
+    const request = session.evaluationRequest!;
+    expect(request.keys).toEqual([k(2), afterBc4]);
+    // The evaluations come 30 s later; the skipped move is played 10 s after the follow-up shows.
+    t += 30_000;
+    expect(session.evaluated(request.id, { cp: 40, depth: 30 }, { cp: 30, depth: 40 }, t)).toEqual([]);
+    expect(session.view.prompt).toMatchObject({ key: offLine, mode: 'follow-up' });
+    t += 10_000;
+    expect(logs(session.move('g1f3', t)).map((e) => [e.cardKey, e.grade, e.flags])).toEqual([[k(2), 'good', ['order']]]);
+  });
+
+  it('another move at the follow-up waits for its evaluations too: sound, it is a soft fail', () => {
+    const inp = input();
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    session.move('e2e4', ++t);
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    session.continue(++t);
+    session.move('e2e4', ++t);
+    session.move('f1c4', ++t);
+    expect(session.view.prompt).toMatchObject({ key: offLine, mode: 'follow-up' });
+    expect(session.move('d2d3', ++t)).toEqual([]);
+    const request = session.evaluationRequest!;
+    expect(request.keys).toEqual([offLine, key(['e4', 'e5', 'Bc4', 'Nc6', 'd3'])]);
+    const writes = session.evaluated(request.id, { cp: 30, depth: 30 }, { cp: 28, depth: 40 }, ++t);
+    expect(logs(writes).map((e) => [e.cardKey, e.move, e.grade, e.flags])).toEqual([[k(2), 'd2d3', 'again', ['order']]]);
+    expect(revealText(session.view.reveal!)).toBe('OK — but your move here is Nf3');
+  });
+
+  it('a slip retries the card: right on the retry is Hard with the slip flag', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    missOffline(session, 'd2d4', ++t);
     expect(session.view.board.lastMove).toEqual(['d2', 'd4']);
     expect(session.answer(true, ++t)).toEqual([]);
     expect(session.view.board.fen).toBe(k(2));
@@ -375,13 +509,13 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     let t = T0 + 10 * DAY;
     const session = new DrillSession(input(log), t);
     session.move('e2e4', ++t);
-    session.move('d2d4', ++t);
+    missOffline(session, 'd2d4', ++t);
     session.answer(false, ++t);
     session.move('g1f3', ++t);
     session.move('f1c4', ++t);
     const failRetry = () => {
       expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
-      session.move('d2d4', ++t);
+      missOffline(session, 'd2d4', ++t);
       expect(session.answer(false, ++t)).toEqual([]);
       expect(session.move('g1f3', ++t)).toEqual([]);
     };
@@ -396,7 +530,7 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     const inp = input(log);
     const session = new DrillSession(inp, t);
     session.move('e2e4', ++t);
-    session.move('d2d4', ++t);
+    missOffline(session, 'd2d4', ++t);
     session.answer(false, ++t);
     session.move('g1f3', ++t);
     session.move('f1c4', ++t);

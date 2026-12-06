@@ -1,4 +1,38 @@
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { playFromKey, type PositionKey } from '@opening-trainer/core';
 import { expect, test, type Page } from '@playwright/test';
+import { Chess } from 'chessops/chess';
+import { parseFen } from 'chessops/fen';
+import { makeSquare } from 'chessops/util';
+import initSqlJs from 'sql.js';
+
+/** The position keys of the bundle the app loads. */
+async function bundleKeys(): Promise<Set<string>> {
+  const bytes = gunzipSync(readFileSync(new URL('../../../data/bundles/2025-09-800-rapid.sqlite.gz', import.meta.url)));
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(bytes);
+  try {
+    return new Set(db.exec('SELECT key FROM positions')[0]?.values.map(([key]) => String(key)));
+  } finally {
+    db.close();
+  }
+}
+
+/** A legal move at `key` (UCI) into a position that is not in the bundle. */
+function moveOutsideBundle(key: string, keys: ReadonlySet<string>): string {
+  const setup = parseFen(key);
+  const pos = setup.isOk ? Chess.fromSetup(setup.value) : undefined;
+  if (!pos?.isOk) throw new Error(`not a position: ${key}`);
+  for (const [from, dests] of pos.value.allDests()) {
+    for (const to of dests) {
+      const uci = `${makeSquare(from)}${makeSquare(to)}`;
+      const after = playFromKey(key as PositionKey, uci)?.to;
+      if (after !== undefined && !keys.has(after)) return uci;
+    }
+  }
+  throw new Error(`every move at ${key} is in the bundle`);
+}
 
 /** Plays `uci` on the drill board by clicking its from and to squares. */
 async function playMove(page: Page, uci: string): Promise<void> {
@@ -52,7 +86,11 @@ async function runSession(page: Page, known: Map<string, string>): Promise<void>
   throw new Error('the session did not end');
 }
 
-test('pick an opening, learn its first lessons, review them ten minutes later', async ({ page }) => {
+test('pick an opening, learn its first lessons, review them ten minutes later', async ({ page, context }) => {
+  // Evaluations never reach the network here: the Lichess cloud and the Stockfish files are
+  // blocked, so a position the bundle does not evaluate gets no evaluation at all.
+  await context.route(/^https:\/\/([a-z]+\.)?lichess\.org\//, (route) => route.abort());
+  await context.route(/\/stockfish\//, (route) => route.abort());
   await page.clock.install();
   await page.goto('/#/openings');
 
@@ -83,7 +121,21 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   await expect(page.getByText(`${10 - learned} new card${10 - learned === 1 ? '' : 's'} left today`)).toBeVisible();
   await page.getByRole('link', { name: 'Start session' }).click();
 
+  // A move into a position the bundle does not have: with the cloud and Stockfish blocked there
+  // is no evaluation anywhere, so after the slip offer "Show my move" gives the neutral answer.
+  const prompt = page.getByTestId('prompt');
+  await expect(prompt).toHaveAttribute('data-mode', 'due');
+  const card = await prompt.getAttribute('data-key');
+  const mine = card && known.get(card);
+  if (!card || !mine) throw new Error('no move known at the first card');
+  const miss = moveOutsideBundle(card, await bundleKeys());
+  await playMove(page, miss);
+  const played = playFromKey(card as PositionKey, miss)?.san;
+  await expect(page.getByText(`${played} is not your move here.`)).toBeVisible();
+  await page.getByRole('button', { name: 'Show my move' }).click();
+  await expect(page.getByText(`Your move here is ${playFromKey(card as PositionKey, mine)?.san}`, { exact: true })).toBeVisible();
+
   await runSession(page, known);
   await expect(page.getByTestId('reviewed')).toHaveText(String(learned));
-  await expect(page.getByTestId('failed')).toHaveText('0');
+  await expect(page.getByTestId('failed')).toHaveText('1');
 });

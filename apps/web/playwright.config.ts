@@ -3,9 +3,9 @@ import { defineConfig, devices } from '@playwright/test';
 const PORT = 4180;
 
 /**
- * The smoke test (DIRECTIVES.md §14): builds the app with base `/` and serves the build with
- * `vite preview`. The Pages build (BASE_PATH=/openchess/) runs after it in the Pages workflow,
- * since both write `dist`. The browser is downloaded once by
+ * The smoke test (DIRECTIVES.md §14): copies Stockfish into `public/`, builds the app with base
+ * `/` and serves the build with `vite preview`. The Pages build (BASE_PATH=/openchess/) runs after
+ * it in the Pages workflow, since both write `dist`. The browser is downloaded once by
  * `pnpm --filter @opening-trainer/web exec playwright install chromium`.
  */
 export default defineConfig({
@@ -23,7 +23,7 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: `vite build && vite preview --port ${PORT} --strictPort --bypass-lock`,
+    command: `node scripts/copy-stockfish.mjs && vite build && vite preview --port ${PORT} --strictPort --bypass-lock`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: false,
     timeout: 180_000,

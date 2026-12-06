@@ -25,6 +25,9 @@ tools/pipeline/cache/
 tools/pipeline/research-out/
 tools/pipeline/research-out.log
 
+# Stockfish, copied from the stockfish package before dev and build (apps/web/scripts/copy-stockfish.mjs)
+apps/web/public/stockfish/
+
 # Playwright (apps/web)
 apps/web/test-results/
 apps/web/playwright-report/

@@ -63,6 +63,7 @@ export {
   currentPrompt,
   orderResult,
   playMove,
+  promptShown,
   startItem,
   type Effect,
   type Item,

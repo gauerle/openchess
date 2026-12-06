@@ -18,6 +18,7 @@ import {
   positionKey,
   practicalEstimate,
   practicalModelFor,
+  promptShown,
   reasonText,
   replay,
   retryItem,
@@ -27,6 +28,7 @@ import {
   type Card,
   type CardState,
   type Effect,
+  type Evaluation,
   type Item,
   type Lesson,
   type LogEntry,
@@ -207,8 +209,10 @@ export interface DrillView {
   info?: NewInfo;
   /** Waiting for "Slip — try again" or "Show my move" after the move `played` (SAN). */
   slip?: { played: string };
-  /** The accepted moves (SAN), after a miss. */
-  reveal?: string[];
+  /** Waiting for the evaluations that judge your move (`evaluationRequest`): no prompt meanwhile. */
+  checking?: true;
+  /** The accepted moves (SAN) after a miss, and whether your move was sound (see `revealText`). */
+  reveal?: Reveal;
   /** The move-order lines (DIRECTIVES.md §5.1), each ending "(from game data)". */
   order?: string[];
   /** Why a lesson's line ends, and the next lesson in order. */
@@ -216,6 +220,42 @@ export interface DrillView {
   /** Asked cards left in the session (learning-step cards still to come are not counted). */
   left: number;
   summary?: Summary;
+}
+
+/** The answer after a miss: the accepted moves (SAN), and whether the move you played was sound. */
+export interface Reveal {
+  moves: string[];
+  sound: boolean;
+}
+
+/**
+ * "OK — but your move here is X" after a sound move (a soft fail, DIRECTIVES.md §5.1), else
+ * "Your move here is X", also when an evaluation was missing.
+ */
+export function revealText(reveal: Reveal): string {
+  const moves = reveal.moves.join(' or ');
+  return reveal.sound ? `OK — but your move here is ${moves}` : `Your move here is ${moves}`;
+}
+
+/** The evaluations a move waits for: the position's own (after the engine's best move) and the one after your move. */
+export interface EvaluationRequest {
+  id: number;
+  /** The position you moved from, then the position after your move. */
+  keys: [PositionKey, PositionKey];
+}
+
+/** An evaluation known without asking anyone: the bundle's, or a finished game's own. */
+function knownEvaluation(data: OpeningData, key: PositionKey): Evaluation | undefined {
+  return data.positions.get(key)?.evaluation ?? terminalEvaluation(key);
+}
+
+/** A move that waits for its evaluations: `played` (standard UCI) from `key` at `at`. */
+interface Check {
+  id: number;
+  key: PositionKey;
+  played: string;
+  after: PositionKey;
+  at: number;
 }
 
 export class DrillSession {
@@ -234,8 +274,12 @@ export class DrillSession {
   private board: BoardView = { fen: START, orientation: 'white', version: 0 };
   private prompt?: PromptView;
   private info?: NewInfo;
-  private reveal?: string[];
+  private reveal?: Reveal;
   private order?: string[];
+  private checking?: Check;
+  private checks = 0;
+  /** Whether a move was sound, by `${key} ${uci}`: for the answer shown after it. */
+  private readonly sound = new Map<string, boolean>();
   private lineEnds?: { why: string; next?: string };
   private summary?: Summary;
   private seq = 0;
@@ -253,10 +297,11 @@ export class DrillSession {
 
   get view(): DrillView {
     const r = this.runner;
-    const waiting = this.status === 'running' && r !== undefined && !r.awaitingAnswer;
+    const waiting = this.status === 'running' && r !== undefined && !r.awaitingAnswer && !this.checking;
     const view: DrillView = { status: this.status, board: this.board, left: this.left() };
     if (waiting && this.prompt) view.prompt = this.prompt;
     if (this.status === 'running' && this.info) view.info = this.info;
+    if (this.status === 'running' && this.checking) view.checking = true;
     if (this.status === 'running' && r?.awaitingAnswer && r.missed !== undefined) {
       const at = currentPrompt(r)?.key;
       view.slip = { played: (at && playFromKey(at, r.missed)?.san) ?? r.missed };
@@ -266,6 +311,15 @@ export class DrillSession {
     if (this.lineEnds) view.lineEnds = this.lineEnds;
     if (this.summary) view.summary = this.summary;
     return view;
+  }
+
+  /**
+   * The evaluations the move just played waits for, when the bundle lacks one of them: evaluate
+   * both keys (bundle, cloud, Stockfish) and pass the results to `evaluated` with this `id`.
+   */
+  get evaluationRequest(): EvaluationRequest | undefined {
+    const c = this.checking;
+    return this.status === 'running' && c ? { id: c.id, keys: [c.key, c.after] } : undefined;
   }
 
   /** The states after every entry so far (equal to a replay of the log). */
@@ -281,24 +335,41 @@ export class DrillSession {
     this.status = 'error';
     delete this.prompt;
     delete this.info;
+    delete this.checking;
   }
 
-  /** Your move on the board (UCI, either castling form). Returns what to write, in order. */
+  /**
+   * Your move on the board (UCI, either castling form). Returns what to write, in order. A move
+   * that is not accepted is judged by evaluations first (soundness, DIRECTIVES.md §5.1): when the
+   * bundle lacks one, the move waits (`checking`, `evaluationRequest`) and nothing is returned.
+   */
   move(played: string, now: number): Write[] {
     const r = this.runner;
     const prompt = r && currentPrompt(r);
-    if (this.status !== 'running' || !r || !prompt || r.awaitingAnswer) return this.undo();
+    if (this.status !== 'running' || !r || !prompt || r.awaitingAnswer || this.checking) return this.undo();
     const move = playFromKey(prompt.key, played);
     if (!move) return this.undo();
-    const result = playMove(r, move.uci, now, this.orderFor(r, move.uci));
-    // No effects: the move was not taken.
-    if (result.effects.length === 0) return this.undo();
+    if (!this.judged(r, move.uci)) return this.play(move.uci, now, now);
+    const best = knownEvaluation(this.input.data, prompt.key);
+    const after = knownEvaluation(this.input.data, move.to);
+    if (best && after) return this.play(move.uci, now, now, { best, after });
+    this.checking = { id: ++this.checks, key: prompt.key, played: move.uci, after: move.to, at: now };
     this.clearFeedback();
     this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci), version: this.board.version + 1 };
     delete this.board.arrow;
-    const index = r.index;
-    this.runner = result.state;
-    return this.apply(result.effects, now, index);
+    return [];
+  }
+
+  /**
+   * The evaluations for `evaluationRequest` number `id` (either may be missing), at `now`: the
+   * move waiting for them is played, graded at the time it was made; the prompt after it is timed
+   * from `now`. Ignored for any other `id`, or once the session has stopped.
+   */
+  evaluated(id: number, best: Evaluation | undefined, after: Evaluation | undefined, now: number): Write[] {
+    const c = this.checking;
+    if (this.status !== 'running' || !c || c.id !== id) return [];
+    delete this.checking;
+    return this.play(c.played, c.at, now, { best, after });
   }
 
   /** Your answer to the slip offer: `true` for "Slip — try again", `false` for "Show my move". */
@@ -334,20 +405,51 @@ export class DrillSession {
   }
 
   /**
-   * The move-order check for `played`, a move that is not accepted at a `due` or `check` prompt
-   * (DIRECTIVES.md §5.1). Sound from the bundle's evaluations: the position's own (after the
-   * engine's best move) and the one after `played`; with either missing, not sound.
+   * Whether `played` (standard UCI) is a miss judged by evaluations: a move that is not accepted
+   * at a `due` or `check` prompt (for the move-order check and the answer's wording), or another
+   * move than the skipped one at a `follow-up` prompt (for the wording). Not after a reveal.
    */
-  private orderFor(r: RunnerState, played: string): OrderResult | undefined {
+  private judged(r: RunnerState, played: string): boolean {
     const step = r.item.steps[r.index];
     const prompt = currentPrompt(r);
-    if (!step || !prompt || r.revealed || r.followUp || r.awaitingAnswer) return undefined;
-    if (prompt.mode !== 'due' && prompt.mode !== 'check') return undefined;
-    if (step.accepted.includes(played)) return undefined;
-    const result = orderResult(this.input.data, r.item.steps, r.index, played, false);
-    const best = this.input.data.positions.get(prompt.key)?.evaluation;
-    const after = this.input.data.positions.get(result.after)?.evaluation;
-    return { ...result, sound: best !== undefined && after !== undefined && isSound(best, after, r.item.side) };
+    if (!step || !prompt || r.revealed || r.awaitingAnswer) return false;
+    if (prompt.mode === 'follow-up') return played !== r.followUp?.uci;
+    return (prompt.mode === 'due' || prompt.mode === 'check') && !step.accepted.includes(played);
+  }
+
+  /**
+   * Plays `played` (standard UCI) at the current prompt, made at `at`, handled at `now`. With
+   * `evals`, the move was judged: sound when both evaluations are there and `isSound` holds
+   * (DIRECTIVES.md §5.1); at a `due` or `check` prompt the move-order check goes with it.
+   */
+  private play(
+    played: string,
+    at: number,
+    now: number,
+    evals?: { best: Evaluation | undefined; after: Evaluation | undefined },
+  ): Write[] {
+    const r = this.runner;
+    const prompt = r && currentPrompt(r);
+    const move = prompt && playFromKey(prompt.key, played);
+    if (!r || !prompt || !move) return this.undo();
+    let order: OrderResult | undefined;
+    if (evals) {
+      const { best, after } = evals;
+      const sound = best !== undefined && after !== undefined && isSound(best, after, r.item.side);
+      this.sound.set(`${prompt.key} ${move.uci}`, sound);
+      if (prompt.mode === 'due' || prompt.mode === 'check') {
+        order = { ...orderResult(this.input.data, r.item.steps, r.index, move.uci, false), sound };
+      }
+    }
+    const result = playMove(r, move.uci, at, order);
+    // No effects: the move was not taken.
+    if (result.effects.length === 0) return this.undo();
+    this.clearFeedback();
+    this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci), version: this.board.version + 1 };
+    delete this.board.arrow;
+    const index = r.index;
+    this.runner = at === now ? result.state : promptShown(result.state, now);
+    return this.apply(result.effects, now, index);
   }
 
   /** Handles a runner call's effects in order; `index` is the step the call was made at. */
@@ -397,7 +499,10 @@ export class DrillSession {
       case 'reveal': {
         this.board = { ...this.board, fen: effect.key, arrow: squares(effect.accepted[0] ?? '') };
         delete this.board.lastMove;
-        this.reveal = effect.accepted.map((uci) => playFromKey(effect.key, uci)?.san ?? uci);
+        this.reveal = {
+          moves: effect.accepted.map((uci) => playFromKey(effect.key, uci)?.san ?? uci),
+          sound: this.sound.get(`${effect.key} ${effect.played}`) ?? false,
+        };
         return;
       }
       case 'order':

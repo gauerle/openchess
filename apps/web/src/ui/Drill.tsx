@@ -4,13 +4,14 @@ import { Chess } from 'chessops/chess';
 import { chessgroundDests } from 'chessops/compat';
 import { parseFen } from 'chessops/fen';
 import { parseSquare } from 'chessops/util';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { dayStartOffset, now } from '../clock';
 import { DrillWriter } from '../data/drill-writer';
 import type { EcoData } from '../data/eco';
 import { useRepertoire, type RepertoireView } from '../data/repertoire-store';
 import { useReviewLog } from '../data/review-log';
-import { DrillSession, type DrillView, type Write } from '../drill';
+import { DrillSession, revealText, type DrillView, type Write } from '../drill';
+import { evaluate } from '../services/evals';
 import { Board } from './Board';
 import { errorMessage } from './error-message';
 import { Summary } from './Summary';
@@ -76,12 +77,39 @@ function DrillScreen({ view, log }: DrillScreenProps) {
     setSaveError(errorMessage(error).replace(/\.$/, ''));
   };
   const [writer] = useState(() => new DrillWriter((error) => onError.current(error)));
+  // A result that arrives after you left the drill is dropped.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const asked = useRef(0);
 
   /** Runs a session call, then queues its writes, performed in order one after the other. */
   const run = (call: () => Write[]) => {
     const writes = call();
     setTick((t) => t + 1);
     writer.push(writes);
+    check();
+  };
+
+  /**
+   * A move waiting for evaluations: evaluates both positions (bundle, cloud, Stockfish; never
+   * rejects) and hands the results back. The session drops a result for an older move, or one
+   * that comes after it stopped.
+   */
+  const check = () => {
+    const request = session.evaluationRequest;
+    if (!request || asked.current === request.id) return;
+    asked.current = request.id;
+    const [from, after] = request.keys;
+    void Promise.all([evaluate(view.data, from), evaluate(view.data, after)])
+      .catch(() => [undefined, undefined] as const)
+      .then(([best, played]) => {
+        if (mounted.current) run(() => session.evaluated(request.id, best, played, now()));
+      });
   };
 
   const v = session.view;
@@ -196,7 +224,8 @@ function Panel({ view, onSlip, onContinue }: PanelProps) {
           </div>
         </div>
       )}
-      {reveal && <p className="font-medium">Your move here is {reveal.join(' or ')}</p>}
+      {view.checking && <p className="text-stone-600">Checking…</p>}
+      {reveal && <p className="font-medium">{revealText(reveal)}</p>}
       {lineEnds && (
         <div className="space-y-2 rounded border border-stone-200 p-3">
           <p>{lineEnds.why}</p>

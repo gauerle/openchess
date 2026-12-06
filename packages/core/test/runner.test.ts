@@ -8,6 +8,7 @@ import {
   orderResult,
   playMove,
   positionKey,
+  promptShown,
   standardUci,
   startItem,
   type Effect,
@@ -530,6 +531,25 @@ describe('move order: you play the skipped move', () => {
     const played = playMove(slip.state, 'f1c4', t0 + 3 * SECOND, result);
     const followUp = playMove(played.state, eNf3.uci, t0 + 4 * SECOND);
     expect(logs(followUp.effects)).toEqual([graded(t0 + 4 * SECOND, eNf3.key, eNf3.uci, 'hard', ['slip', 'order'])]);
+  });
+
+  test('a prompt shown later than the move that led to it is timed from when it was shown', () => {
+    const start = startItem(item, t0);
+    const result = orderResult(exampleData, example, 2, 'f1c4', true);
+    // The move at 2 s; the follow-up shown at 32 s (the caller waited for evaluations).
+    const played = playMove(start.state, 'f1c4', t0 + 2 * SECOND, result);
+    const shown = promptShown(played.state, t0 + 32 * SECOND);
+    const followUp = playMove(shown, eNf3.uci, t0 + 40 * SECOND);
+    expect(logs(followUp.effects)).toEqual([graded(t0 + 40 * SECOND, eNf3.key, eNf3.uci, 'good', ['order'])]);
+  });
+
+  test('promptShown leaves a state waiting for the slip answer, or a done item, as it is', () => {
+    const start = startItem(item, t0);
+    const miss = playMove(start.state, 'a2a3', t0 + SECOND);
+    expect(promptShown(miss.state, t0 + 9 * SECOND)).toBe(miss.state);
+    const done = run(startItem(review([A, oppA]), t0).state, [{ uci: A.uci, at: t0 + SECOND }]);
+    expect(done.effects.at(-1)).toEqual({ kind: 'done' });
+    expect(promptShown(done.state, t0 + 9 * SECOND)).toBe(done.state);
   });
 
   test('a check card logs nothing for a right follow-up and Again for a wrong one', () => {

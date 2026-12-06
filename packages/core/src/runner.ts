@@ -340,6 +340,16 @@ export function playMove(s: RunnerState, played: string, now: number, order?: Or
 }
 
 /**
+ * The prompt waiting for your move was shown at `now`, later than the call that made it (the
+ * caller waited, e.g. for evaluations before `playMove`): its thinking time is measured from
+ * `now`. The state is returned as it is while waiting for `answerSlip` and once the item is done.
+ */
+export function promptShown(s: RunnerState, now: number): RunnerState {
+  if (s.awaitingAnswer || s.item.steps[s.index] === undefined) return s;
+  return { ...s, promptAt: now };
+}
+
+/**
  * Your answer to `ask-slip` at `now`: `slip` (a misclick or lapse) prompts the card once more;
  * otherwise ("Show my move") the card fails.
  */
