@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.7 · 2026-12-05 · Status: approved for version 1 (personal test build)
+Version 1.8 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.8:** move order: after another sound order and the most played reply, the drill asks for the move you skipped; playing it rejoins the line and is that card's review (§5.1) (founder, 2026-12-06).
 
 **Changes in 1.7:** the schedule counts days in your local day, starting at 04:00; a card is due today when its recall will be below `requestRetention` by the end of your local day; the review log is replayed in time order (§5.2, §5.3) (founder, 2026-12-05).
 
@@ -120,7 +122,8 @@ Existing tools each solve part of the problem:
 **Slip:** after a move that is not accepted, and before the answer is shown, you can say it was a slip (misclick or lapse of attention) and try once more. A correct retry is Hard, a second miss is Again; the entry carries the `slip` flag. A slip does not make later cards in the item Hard (founder, 2026-12-05).
 
 **Move order:** early in a line the order of your moves often does not matter; sometimes it does (tempo, threats). Most trainers mark any other order wrong. Here, when you play a move that is not accepted but sound (within 4% win probability of your move), the drill looks at the opponent's replies at your rating after it:
-- **The order does not matter** when the most played reply brings the position back to one of your later moves in the same item. The move counts as correct (Good or Hard by the usual rules, flag `order`), that reply is auto-played and the item continues; your cards skipped on the way are not graded this time.
+- **The order does not matter** when, after the most played reply, the move you skipped brings the position back to the line: the position after it is the position after one of your later moves in the same item (or the reply alone already does). Your move is not marked wrong: that reply is auto-played and the drill asks for the move you skipped. Playing it rejoins the line, counts as that card's review (Good or Hard by the usual rules, flag `order`) and the item continues after the later move it rejoined; missing it is Again for that card ("your move here is X"). Your cards covered on the way are not graded this time (founder, 2026-12-06).
+  Example: line 1.e4 e5 2.Nf3 Nc6 3.Bc4; you play 2.Bc4, the most played reply is 2…Nc6, the drill asks for 3.Nf3, which reaches the line's position after 3.Bc4.
 - **The order matters** when it does not: the move is a soft fail ("OK — but your move here is X").
 
 In both cases the drill shows the facts behind it, per reply, from game data: which replies lead back to your line and which leave it, with their shares at your rating and the engine evaluation of both orders (for example "After 2…Nc6 (61% at your level) you are back in your line; after 2…d5 (24%) the game leaves it"). It never writes a reason such as tempo or threats (D5); the numbers show it (founder, 2026-12-05).
