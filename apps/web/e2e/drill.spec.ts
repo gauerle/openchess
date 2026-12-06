@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { playFromKey, type PositionKey } from '@opening-trainer/core';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
 import { Chess } from 'chessops/chess';
 import { parseFen } from 'chessops/fen';
 import { makeSquare } from 'chessops/util';
 import initSqlJs from 'sql.js';
+import { playMove, runSession } from './helpers';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -' as PositionKey;
 
@@ -36,75 +37,18 @@ function moveOutsideBundle(key: string, keys: ReadonlySet<string>): string {
   throw new Error(`every move at ${key} is in the bundle`);
 }
 
-/** Plays `uci` on the drill board by clicking its from and to squares. */
-async function playMove(page: Page, uci: string): Promise<void> {
-  const box = await page.locator('cg-board').boundingBox();
-  if (!box) throw new Error('the board is not on the page');
-  const orientation = await page.getByTestId('board').getAttribute('data-orientation');
-  const point = (square: string) => {
-    const file = square.charCodeAt(0) - 'a'.charCodeAt(0);
-    const rank = Number(square[1]) - 1;
-    const column = orientation === 'black' ? 7 - file : file;
-    const row = orientation === 'black' ? rank : 7 - rank;
-    return { x: box.x + ((column + 0.5) * box.width) / 8, y: box.y + ((row + 0.5) * box.height) / 8 };
-  };
-  const from = point(uci.slice(0, 2));
-  const to = point(uci.slice(2, 4));
-  await page.mouse.click(from.x, from.y);
-  await page.mouse.click(to.x, to.y);
-}
-
-/**
- * Runs a drill session to its summary: plays each shown move (read from `data-uci` on the
- * prompt) and remembers it by position, then answers every other prompt with the move shown
- * there earlier. Clicks "Continue" where a lesson's line ends or after an item's misses, after
- * `beforeContinue` has checked the page. `answer` may answer a prompt itself (it returns true).
- */
-async function runSession(
-  page: Page,
-  known: Map<string, string>,
-  beforeContinue?: () => Promise<void>,
-  answer?: (key: string, mode: string | null) => Promise<boolean>,
-): Promise<void> {
-  const summary = page.getByRole('heading', { name: 'Session summary' });
-  const prompt = page.getByTestId('prompt');
-  const next = page.getByRole('button', { name: 'Continue' });
-  for (let moves = 0; moves < 300; moves++) {
-    await expect(summary.or(prompt).or(next).first()).toBeVisible();
-    if (await summary.isVisible()) return;
-    if (await next.isVisible()) {
-      await beforeContinue?.();
-      await next.click();
-      continue;
-    }
-    const seq = await prompt.getAttribute('data-seq');
-    const key = await prompt.getAttribute('data-key');
-    const mode = await prompt.getAttribute('data-mode');
-    if (!key || !seq) throw new Error('the prompt has no position');
-    if (await answer?.(key, mode)) continue;
-    let uci: string | null | undefined;
-    if (mode === 'new') {
-      uci = await prompt.getAttribute('data-uci');
-      if (uci) known.set(key, uci);
-    } else {
-      uci = known.get(key);
-    }
-    if (!uci) throw new Error(`no move known at ${key} (prompt mode ${mode})`);
-    await playMove(page, uci);
-    await expect(page.locator(`[data-testid="prompt"][data-seq="${seq}"]`)).toHaveCount(0);
-  }
-  throw new Error('the session did not end');
-}
-
 /**
  * A neutral stand-in for the MediaWiki API (headings and placeholder sentences, never Wikibooks
  * text): every page answers with the same extract, so the smoke test never reaches Wikibooks.
  */
 const WIKIBOOKS_EXTRACT = '== Heading one ==\nSentence one. Sentence two.\n\n== Heading two ==\nSentence three.';
 
-test('pick an opening, learn its first lessons, review them ten minutes later', async ({ page, context }) => {
-  // Evaluations never reach the network here: the Lichess cloud and the Stockfish files are
-  // blocked, so a position the bundle does not evaluate gets no evaluation at all.
+/**
+ * Keeps the smoke test off the network: the Lichess cloud and the Stockfish files are blocked, so
+ * a position the bundle does not evaluate gets no evaluation at all; Wikibooks answers with
+ * `WIKIBOOKS_EXTRACT`. Returns the number of Wikibooks requests so far.
+ */
+async function routeServices(context: BrowserContext): Promise<() => number> {
   await context.route(/^https:\/\/([a-z]+\.)?lichess\.org\//, (route) => route.abort());
   await context.route(/\/stockfish\//, (route) => route.abort());
   let wikibooksRequests = 0;
@@ -116,6 +60,11 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
     const pages = [{ pageid: 1, ns: 0, title, lastrevid: 1, extract: WIKIBOOKS_EXTRACT }];
     return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ query: { pages } }) });
   });
+  return () => wikibooksRequests;
+}
+
+test('pick an opening, learn its first lessons, review them, back up and restore, drill offline', async ({ browser, page, context }) => {
+  const wikibooksRequests = await routeServices(context);
   await page.clock.install();
   await page.goto('/#/openings');
 
@@ -143,7 +92,7 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
     'href',
     /action=history$/,
   );
-  expect(wikibooksRequests).toBeGreaterThan(0);
+  expect(wikibooksRequests()).toBeGreaterThan(0);
 
   const known = new Map<string, string>();
   await runSession(page, known);
@@ -272,4 +221,69 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   });
   expect(atCard).toBe(true);
   await expect(page.getByTestId('failed')).toHaveText('0');
+  // Backup: export, a file from another app changes nothing, clear storage, import; Home shows the
+  // same counts. A month later, so reviews are due and new cards are left.
+  await page.clock.fastForward(30 * 24 * 3_600_000);
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  const due = page.getByText(/^\d+ cards? due$/);
+  const newLeft = page.getByText(/^\d+ new cards? left today$/);
+  await expect(due).toBeVisible();
+  const counts = [await due.textContent(), await newLeft.textContent()];
+  expect(counts[0]).not.toBe('0 cards due');
+
+  await page.getByRole('link', { name: 'Backup', exact: true }).click();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export my data' }).click();
+  const download = await downloading;
+  const today = await page.evaluate(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  expect(download.suggestedFilename()).toBe(`opening-trainer-backup-${today}.json`);
+  const file = await download.path();
+  const backup = JSON.parse(readFileSync(file, 'utf8')) as { format: string; reviewLog: unknown[]; picks: unknown[] };
+  expect(backup.format).toBe('opening-trainer-backup');
+  expect(backup.reviewLog.length).toBeGreaterThan(0);
+  expect(backup).not.toHaveProperty('explanations');
+
+  const chooser = page.getByLabel('Backup file');
+  await chooser.setInputFiles({ name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{"format":"other"}') });
+  await expect(page.getByRole('alert')).toHaveText(
+    'other.json cannot be imported: the file is not an Opening Trainer backup. Your data is unchanged.',
+  );
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(due).toHaveText(counts[0]!);
+  await expect(newLeft).toHaveText(counts[1]!);
+
+  // Clear storage: the import goes into a new browser context, whose storage is empty, at the same
+  // time on its clock. (Emptying the stores in place needs a reload, and a reload stops the timers
+  // of Playwright's installed clock.)
+  const empty = await browser.newContext({ baseURL: new URL(page.url()).origin, serviceWorkers: 'block' });
+  await routeServices(empty);
+  const restored = await empty.newPage();
+  await restored.clock.install({ time: await page.evaluate(() => Date.now()) });
+  await restored.goto('/#/');
+  await expect(restored.getByRole('link', { name: 'Pick an opening' })).toBeVisible();
+
+  await restored.getByRole('link', { name: 'Backup', exact: true }).click();
+  await restored.getByLabel('Backup file').setInputFiles(file);
+  const question = restored.getByTestId('import-question');
+  await expect(question).toContainText(`Exported on ${today}`);
+  await expect(question).toContainText(`${backup.reviewLog.length} review log entries`);
+  await expect(question).toContainText(`${backup.picks.length} pick`);
+  await question.getByRole('button', { name: 'Replace my data' }).click();
+  await expect(restored.getByText(`Your data was replaced with the backup exported on ${today}.`)).toBeVisible();
+  await restored.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(restored.getByText(/^\d+ cards? due$/)).toHaveText(counts[0]!);
+  await expect(restored.getByText(/^\d+ new cards? left today$/)).toHaveText(counts[1]!);
+
+  // Offline after load: with service workers blocked here, the session runs from what the page has
+  // already loaded (the bundle, sql.js and the app are in memory; the log in IndexedDB). The
+  // service worker's own offline start is the offline-sw project's test (e2e/offline.spec.ts).
+  await empty.setOffline(true);
+  await restored.getByRole('link', { name: 'Start session' }).click();
+  await runSession(restored, known);
+  await expect(restored.getByTestId('reviewed')).not.toHaveText('0');
+  await expect(restored.getByTestId('failed')).toHaveText('0');
+  await empty.close();
 });

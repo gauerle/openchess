@@ -1,9 +1,11 @@
 import type { OpeningData } from '@opening-trainer/core';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import bundleUrl from '../../../data/bundles/2025-09-800-rapid.sqlite.gz?url';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
 import { lineFromQuery, sideFromQuery, useHashRoute } from './routes';
+import { About } from './ui/About';
+import { Backup } from './ui/Backup';
 import { errorMessage } from './ui/error-message';
 import { Drill } from './ui/Drill';
 import { ErrorBoundary } from './ui/ErrorBoundary';
@@ -12,6 +14,7 @@ import { Home } from './ui/Home';
 import { LineBuilder } from './ui/LineBuilder';
 import { Openings } from './ui/Openings';
 import { Repertoire } from './ui/Repertoire';
+import { Settings } from './ui/Settings';
 
 type AppData =
   | { status: 'loading' }
@@ -23,11 +26,22 @@ const NAV = [
   { route: '/openings', label: 'Openings' },
   { route: '/repertoire', label: 'Repertoire' },
   { route: '/build', label: 'Build' },
+  { route: '/settings', label: 'Settings' },
+  { route: '/backup', label: 'Backup' },
+  { route: '/about', label: 'About' },
 ];
+
+/** Screens that need neither the opening data nor the ECO names: shown even when the bundle failed to load. */
+const STANDALONE: Partial<Record<string, ComponentType>> = {
+  '/settings': Settings,
+  '/backup': Backup,
+  '/about': About,
+};
 
 export function App() {
   const [route, go, query] = useHashRoute();
   const [app, setApp] = useState<AppData>({ status: 'loading' });
+  const Standalone = STANDALONE[route];
 
   useEffect(() => {
     let cancelled = false;
@@ -42,7 +56,7 @@ export function App() {
 
   return (
     <div className="mx-auto max-w-5xl p-4 text-stone-900">
-      <nav className="mb-6 flex gap-4 border-b border-stone-200 pb-2">
+      <nav className="mb-6 flex flex-wrap gap-x-4 gap-y-1 border-b border-stone-200 pb-2">
         {NAV.map((item) => (
           <a
             key={item.route}
@@ -56,20 +70,23 @@ export function App() {
       </nav>
       <ErrorBoundary key={route}>
         <main>
-          {app.status === 'loading' && <p>Loading the opening data…</p>}
-          {app.status === 'error' && <ErrorMessage title="Could not load the opening data." message={app.message} />}
-          {app.status === 'ready' &&
-            (route === '/openings' ? (
-              <Openings data={app.data} eco={app.eco} go={go} />
-            ) : route === '/repertoire' ? (
-              <Repertoire data={app.data} eco={app.eco} side={sideFromQuery(query)} go={go} />
-            ) : route === '/build' ? (
-              <LineBuilder data={app.data} eco={app.eco} side={sideFromQuery(query)} line={lineFromQuery(query)} go={go} />
-            ) : route === '/drill' ? (
-              <Drill data={app.data} eco={app.eco} />
-            ) : (
-              <Home data={app.data} eco={app.eco} />
-            ))}
+          {Standalone ? (
+            <Standalone />
+          ) : app.status === 'loading' ? (
+            <p>Loading the opening data…</p>
+          ) : app.status === 'error' ? (
+            <ErrorMessage title="Could not load the opening data." message={app.message} />
+          ) : route === '/openings' ? (
+            <Openings data={app.data} eco={app.eco} go={go} />
+          ) : route === '/repertoire' ? (
+            <Repertoire data={app.data} eco={app.eco} side={sideFromQuery(query)} go={go} />
+          ) : route === '/build' ? (
+            <LineBuilder data={app.data} eco={app.eco} side={sideFromQuery(query)} line={lineFromQuery(query)} go={go} />
+          ) : route === '/drill' ? (
+            <Drill data={app.data} eco={app.eco} />
+          ) : (
+            <Home data={app.data} eco={app.eco} />
+          )}
         </main>
       </ErrorBoundary>
     </div>

@@ -1,5 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { defaultSettings, MIN_GAMES, repertoireSettings, withDefaults } from './settings';
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { db } from './db';
+import {
+  defaultSettings,
+  MIN_GAMES,
+  rangeText,
+  readSettings,
+  repertoireSettings,
+  saveSettings,
+  SETTING_KEYS,
+  settingProblems,
+  validSetting,
+  withDefaults,
+} from './settings';
 
 describe('defaultSettings', () => {
   it('holds the plan defaults', () => {
@@ -87,5 +100,59 @@ describe('repertoireSettings', () => {
       depth: 9,
       advantageStop: 70,
     });
+  });
+});
+
+describe('validSetting', () => {
+  it('uses the same ranges as withDefaults', () => {
+    expect(validSetting('coverage', 10)).toBe(true);
+    expect(validSetting('coverage', 9)).toBe(false);
+    expect(validSetting('retention', 0.97)).toBe(true);
+    expect(validSetting('retention', 0.975)).toBe(false);
+    expect(validSetting('depth', 7.5)).toBe(false);
+    expect(validSetting('advantageStop', 101)).toBe(true);
+    expect(validSetting('advantageStop', 100)).toBe(false);
+    expect(validSetting('newPerDay', Number.NaN)).toBe(false);
+    expect(validSetting('sessionSize', '10')).toBe(false);
+  });
+
+  it('accepts every default', () => {
+    for (const key of SETTING_KEYS) expect(validSetting(key, defaultSettings[key])).toBe(true);
+  });
+});
+
+describe('settingProblems', () => {
+  it('names each setting out of its range', () => {
+    expect(settingProblems({ ...defaultSettings, depth: 16, retention: 0.5 })).toEqual(['retention', 'depth']);
+    expect(settingProblems(defaultSettings)).toEqual([]);
+  });
+});
+
+describe('rangeText', () => {
+  it('states the range the screen accepts', () => {
+    expect(rangeText('coverage')).toBe('10 or more');
+    expect(rangeText('newPerDay')).toBe('0 to 50');
+    expect(rangeText('retention')).toBe('0.80 to 0.97');
+    expect(rangeText('advantageStop')).toBe('55 to 90');
+  });
+});
+
+describe('saveSettings', () => {
+  beforeEach(async () => {
+    await db.settings.clear();
+  });
+
+  it('stores the settings that readSettings reads back', async () => {
+    expect(await readSettings()).toEqual(defaultSettings);
+    const changed = { ...defaultSettings, coverage: 200, retention: 0.85, lessonLength: 4 };
+    await saveSettings(changed);
+    expect(await readSettings()).toEqual(changed);
+    expect(await db.settings.get('settings')).toEqual({ ...changed, id: 'settings' });
+  });
+
+  it('stores nothing when a setting is out of its range', async () => {
+    await saveSettings({ ...defaultSettings, depth: 8 });
+    await expect(saveSettings({ ...defaultSettings, depth: 20 })).rejects.toThrow(RangeError);
+    expect(await readSettings()).toEqual({ ...defaultSettings, depth: 8 });
   });
 });

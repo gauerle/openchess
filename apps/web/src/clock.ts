@@ -30,3 +30,16 @@ export function dayStartOffsetFor(timezoneOffsetMinutes: number): number {
 export function dayStartOffset(): number {
   return dayStartOffsetFor(new Date().getTimezoneOffset());
 }
+
+/**
+ * The calendar date at `ts` for a timezone offset as `Date.getTimezoneOffset()` gives it, as
+ * YYYY-MM-DD (the date on the clock, not the 04:00 study day).
+ */
+export function localDateFor(ts: number, timezoneOffsetMinutes: number): string {
+  return new Date(ts - timezoneOffsetMinutes * MINUTE_MS).toISOString().slice(0, 10);
+}
+
+/** The calendar date at `ts` in this browser's timezone, as YYYY-MM-DD (backup file names and dates). */
+export function localDate(ts: number): string {
+  return localDateFor(ts, new Date(ts).getTimezoneOffset());
+}

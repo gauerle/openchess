@@ -1,6 +1,6 @@
 import { localDayStart } from '@opening-trainer/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dayStartOffset, dayStartOffsetFor, now } from './clock';
+import { dayStartOffset, dayStartOffsetFor, localDate, localDateFor, now } from './clock';
 
 const HOUR = 3_600_000;
 
@@ -52,5 +52,26 @@ describe('now and dayStartOffset', () => {
     expect(now()).toBe(1_800_000_000_000);
     vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(180);
     expect(dayStartOffset()).toBe(7 * HOUR);
+  });
+});
+
+describe('localDateFor', () => {
+  it('gives the calendar date at a timezone offset as YYYY-MM-DD', () => {
+    const t = Date.UTC(2026, 11, 6, 1, 30); // 2026-12-06 01:30 UTC
+    expect(localDateFor(t, 0)).toBe('2026-12-06');
+    expect(localDateFor(t, 180)).toBe('2026-12-05'); // UTC−3: 22:30 the day before
+    expect(localDateFor(t, -840)).toBe('2026-12-06'); // UTC+14: 15:30
+    expect(localDateFor(Date.UTC(2026, 0, 1, 23, 0), -60)).toBe('2026-01-02'); // UTC+1: past midnight
+  });
+});
+
+describe('localDate', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("uses the browser's timezone at that time", () => {
+    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(180);
+    expect(localDate(Date.UTC(2026, 11, 6, 1, 30))).toBe('2026-12-05');
   });
 });

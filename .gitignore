@@ -31,3 +31,4 @@ apps/web/public/stockfish/
 # Playwright (apps/web)
 apps/web/test-results/
 apps/web/playwright-report/
+apps/web/dist-e2e-pages/
