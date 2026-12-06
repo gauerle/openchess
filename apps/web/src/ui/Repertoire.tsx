@@ -1,7 +1,8 @@
 import { aboutOneIn, nameLabel, reasonText, type OpeningData, type Side } from '@opening-trainer/core';
 import { useMemo } from 'react';
 import type { EcoData } from '../data/eco';
-import { acceptedSans, cardsInLessons, movesText, sideCards, useRepertoire } from '../data/repertoire-store';
+import { acceptedSans, cardsInLessons, defaultSide, movesText, sideCards, useRepertoire } from '../data/repertoire-store';
+import { buildRoute } from '../routes';
 import { SideToggle } from './SideToggle';
 
 interface RepertoireProps {
@@ -17,7 +18,7 @@ const SIDE_NAME: Record<Side, string> = { white: 'White', black: 'Black' };
 /** Your repertoire for one side: the picks, then every card in repertoire order with its reason. */
 export function Repertoire({ data, eco, side: routeSide, go }: RepertoireProps) {
   const view = useRepertoire(data, eco.graph);
-  const side: Side = routeSide ?? (view && !view.picks.some((p) => p.side === 'white') && view.picks.length > 0 ? 'black' : 'white');
+  const side: Side = routeSide ?? (view ? defaultSide(view.picks) : 'white');
   const cards = useMemo(() => (view ? sideCards(view.rep, side) : []), [view, side]);
 
   if (!view) return <p>Loading your repertoire…</p>;
@@ -54,7 +55,7 @@ export function Repertoire({ data, eco, side: routeSide, go }: RepertoireProps) 
             {cards.map((card) => {
               const sans = acceptedSans(card);
               return (
-                <li key={card.key} className="space-y-1 py-3">
+                <li key={card.key} data-key={card.key} className="space-y-1 py-3">
                   <p className="font-medium">{nameLabel(card.name)}</p>
                   <p className="font-mono text-sm text-stone-600">{movesText([...card.path, { san: sans[0] ?? '' }])}</p>
                   <p>
@@ -62,6 +63,11 @@ export function Repertoire({ data, eco, side: routeSide, go }: RepertoireProps) 
                   </p>
                   <p className="text-sm text-stone-700">Reached in {aboutOneIn(card.reach)} (from game data)</p>
                   <p className="text-sm text-stone-700">{reasonText(card.reason, data.meta, view.picks)}</p>
+                  <p className="text-sm">
+                    <a href={`#${buildRoute(side, card.path.map((m) => m.uci))}`} className="text-amber-800 underline">
+                      Build from here
+                    </a>
+                  </p>
                 </li>
               );
             })}

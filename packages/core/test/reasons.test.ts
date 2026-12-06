@@ -5,6 +5,7 @@ import {
   formatEval,
   gameDataLine,
   keyAfterMoves,
+  lineEndText,
   nameLabel,
   reasonText,
   type MoveReason,
@@ -201,5 +202,29 @@ describe('gameDataLine', () => {
   it('has nothing to say where the data has no move', () => {
     expect(gameDataLine(d, key(['e4', 'e5']), 2)).toBeUndefined();
     expect(gameDataLine(d, key(['a4']), 1)).toBeUndefined();
+  });
+});
+
+describe('lineEndText', () => {
+  it('states the advantage stop with the expected score and the games, from game data', () => {
+    expect(lineEndText({ stop: 'advantage', expected: 0.7123, points: 450, games: 600 })).toBe(
+      'Line ends: advantage, about 71% at your level, 450 of 600 games (from game data)',
+    );
+    expect(lineEndText({ stop: 'advantage', expected: 0.655, points: 120.5, games: 200 })).toBe(
+      'Line ends: advantage, about 66% at your level, 120.5 of 200 games (from game data)',
+    );
+  });
+
+  it('leaves the games out when there are none, and the numbers when there is no estimate', () => {
+    expect(lineEndText({ stop: 'advantage', expected: 0.61, points: 0, games: 0 })).toBe(
+      'Line ends: advantage, about 61% at your level (from game data)',
+    );
+    expect(lineEndText({ stop: 'advantage', points: 0, games: 0 })).toBe('Line ends: advantage');
+  });
+
+  it('names checkmate, the repertoire depth and the coverage goal', () => {
+    expect(lineEndText({ stop: 'checkmate' })).toBe('Line ends: checkmate');
+    expect(lineEndText({ stop: 'depth', depth: 12 })).toBe('Line ends: repertoire depth, 12 of your moves');
+    expect(lineEndText({ stop: 'goal' })).toBe('Line ends: no reply above your goal (from game data)');
   });
 });

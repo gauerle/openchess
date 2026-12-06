@@ -3,12 +3,13 @@ import { useEffect, useState } from 'react';
 import bundleUrl from '../../../data/bundles/2025-09-800-rapid.sqlite.gz?url';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
-import { sideFromQuery, useHashRoute } from './routes';
+import { lineFromQuery, sideFromQuery, useHashRoute } from './routes';
 import { errorMessage } from './ui/error-message';
 import { Drill } from './ui/Drill';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ErrorMessage } from './ui/ErrorMessage';
 import { Home } from './ui/Home';
+import { LineBuilder } from './ui/LineBuilder';
 import { Openings } from './ui/Openings';
 import { Repertoire } from './ui/Repertoire';
 
@@ -21,6 +22,7 @@ const NAV = [
   { route: '/', label: 'Home' },
   { route: '/openings', label: 'Openings' },
   { route: '/repertoire', label: 'Repertoire' },
+  { route: '/build', label: 'Build' },
 ];
 
 export function App() {
@@ -61,6 +63,8 @@ export function App() {
               <Openings data={app.data} eco={app.eco} go={go} />
             ) : route === '/repertoire' ? (
               <Repertoire data={app.data} eco={app.eco} side={sideFromQuery(query)} go={go} />
+            ) : route === '/build' ? (
+              <LineBuilder data={app.data} eco={app.eco} side={sideFromQuery(query)} line={lineFromQuery(query)} go={go} />
             ) : route === '/drill' ? (
               <Drill data={app.data} eco={app.eco} />
             ) : (

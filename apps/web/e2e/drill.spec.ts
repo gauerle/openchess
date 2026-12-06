@@ -56,9 +56,14 @@ async function playMove(page: Page, uci: string): Promise<void> {
  * Runs a drill session to its summary: plays each shown move (read from `data-uci` on the
  * prompt) and remembers it by position, then answers every other prompt with the move shown
  * there earlier. Clicks "Continue" where a lesson's line ends or after an item's misses, after
- * `beforeContinue` has checked the page.
+ * `beforeContinue` has checked the page. `answer` may answer a prompt itself (it returns true).
  */
-async function runSession(page: Page, known: Map<string, string>, beforeContinue?: () => Promise<void>): Promise<void> {
+async function runSession(
+  page: Page,
+  known: Map<string, string>,
+  beforeContinue?: () => Promise<void>,
+  answer?: (key: string, mode: string | null) => Promise<boolean>,
+): Promise<void> {
   const summary = page.getByRole('heading', { name: 'Session summary' });
   const prompt = page.getByTestId('prompt');
   const next = page.getByRole('button', { name: 'Continue' });
@@ -74,6 +79,7 @@ async function runSession(page: Page, known: Map<string, string>, beforeContinue
     const key = await prompt.getAttribute('data-key');
     const mode = await prompt.getAttribute('data-mode');
     if (!key || !seq) throw new Error('the prompt has no position');
+    if (await answer?.(key, mode)) continue;
     let uci: string | null | undefined;
     if (mode === 'new') {
       uci = await prompt.getAttribute('data-uci');
@@ -187,4 +193,53 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   expect(checked).toBe(true);
   await expect(page.getByTestId('reviewed')).toHaveText(String(learned));
   await expect(page.getByTestId('failed')).toHaveText('1');
+
+  // Review Focus 5: change the move of the card missed above in the line builder. The card keeps
+  // its key, so its history: it comes back as a review, not a lesson, and only the new move is
+  // accepted. The cards below its old move leave the repertoire.
+  await page.getByRole('link', { name: 'Repertoire' }).click();
+  await page.locator(`li[data-key="${card}"]`).getByRole('link', { name: 'Build from here' }).click();
+  await expect(page).toHaveURL(/#\/build\?side=black&line=e2e4,/);
+  const position = page.getByTestId('builder-position');
+  await expect(position).toHaveAttribute('data-key', card);
+  const old = position.locator(`[data-uci="${mine}"]`);
+  await expect(old).toHaveAttribute('data-mine', 'true');
+  await expect(old.getByText('Your move', { exact: true })).toBeVisible();
+  // Every move here states its numbers from game data.
+  await expect(old).toContainText('(from game data)');
+  const other = position.locator('[data-mine="false"]').first();
+  const chosen = await other.getAttribute('data-uci');
+  if (!chosen) throw new Error('no other move in the builder');
+  const row = position.locator(`[data-uci="${chosen}"]`);
+  await row.getByRole('button', { name: 'Make this my move' }).click();
+  await expect(row.getByText('Your move', { exact: true })).toBeVisible();
+  await expect(old).toHaveAttribute('data-mine', 'false');
+  await expect(position.getByText('Your choice')).toBeVisible();
+  // Following the new move: White's replies after it, each followed or greyed.
+  const chosenSan = playFromKey(card as PositionKey, chosen)?.san ?? '';
+  await row.getByRole('button', { name: new RegExp(`…${chosenSan.replace(/[+#]/g, '\\$&')}$`) }).click();
+  await expect(page).toHaveURL(new RegExp(`,${chosen}$`));
+  await expect(position).toHaveAttribute('data-turn', 'theirs');
+
+  // The card missed above is due again after its 10-minute relearning step (with any other card
+  // still in a learning step, such as one reached by another move order).
+  await page.clock.fastForward('00:10:00');
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(page.getByText(/^[1-9]\d* cards? due$/)).toBeVisible();
+  await page.getByRole('link', { name: 'Start session' }).click();
+  // At the card: a review (its history is kept), where the old move is no longer accepted and the
+  // new one is.
+  known.set(card, chosen);
+  let atCard = false;
+  await runSession(page, known, undefined, async (key, mode) => {
+    if (key !== card || atCard) return false;
+    atCard = true;
+    expect(mode).toBe('due');
+    await playMove(page, mine);
+    await expect(page.getByText(`${playFromKey(card as PositionKey, mine)?.san} is not your move here.`)).toBeVisible();
+    await page.getByRole('button', { name: 'Slip — try again' }).click();
+    return true;
+  });
+  expect(atCard).toBe(true);
+  await expect(page.getByTestId('failed')).toHaveText('0');
 });

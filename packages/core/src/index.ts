@@ -45,7 +45,18 @@ export {
   type SideTree,
 } from './repertoire';
 export { DEFAULT_LESSON_LENGTH, MAX_LESSON_LENGTH, splitLessons, type Lesson } from './lessons';
-export { aboutOneIn, bandLabel, formatEval, gameDataLine, nameLabel, percent, reasonText } from './reasons';
+export {
+  aboutOneIn,
+  bandLabel,
+  formatEval,
+  gameDataLine,
+  lineEndText,
+  nameLabel,
+  percent,
+  reasonText,
+  type LineEnd,
+} from './reasons';
+export { lineEnd, nextOpenBranch, positionView, type PositionView, type ViewMove } from './builder';
 export {
   appendEntry,
   applyEntry,

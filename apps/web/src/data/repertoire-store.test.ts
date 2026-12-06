@@ -13,6 +13,7 @@ import {
   candidateCounts,
   cardsInLessons,
   conflictText,
+  defaultSide,
   hasPick,
   movesText,
   previewPick,
@@ -163,6 +164,21 @@ describe('stores', () => {
     expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ ts: 2000 });
   });
 
+  it('never lets an introduction replace a move you chose yourself', async () => {
+    await setAccepted(AFTER_E4, ['e7e5'], 'edited', 1000);
+    await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 2000);
+    expect(await db.repertoire.get(AFTER_E4)).toEqual({ key: AFTER_E4, moves: ['e7e5'], source: 'edited', ts: 1000 });
+    // Your own choice can still be changed.
+    await setAccepted(AFTER_E4, ['e7e5', 'c7c5'], 'edited', 3000);
+    expect(await db.repertoire.get(AFTER_E4)).toEqual({ key: AFTER_E4, moves: ['e7e5', 'c7c5'], source: 'edited', ts: 3000 });
+  });
+
+  it('refuses to store no accepted move', async () => {
+    await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
+    await expect(setAccepted(AFTER_E4, [], 'edited', 2000)).rejects.toThrow(RangeError);
+    expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ moves: ['c7c5'] });
+  });
+
   it('reads stored settings over the defaults', async () => {
     await db.settings.put({ ...defaultSettings, coverage: 200, id: 'settings' });
     expect((await readStored()).settings).toEqual({ ...defaultSettings, coverage: 200 });
@@ -272,5 +288,14 @@ describe('previewPick on the committed bundle', () => {
     expect(preview.cards).toBe(0);
     expect(preview.conflicts).toEqual([{ pickId: 2, key: AFTER_E4, kept: { pickId: 1 } }]);
     expect(conflictText(preview.conflicts[0]!, preview.rep, preview.picks)).toBe('You already play c5 here (Sicilian Defense)');
+  });
+});
+
+describe('defaultSide', () => {
+  const p = (side: Side): Pick => ({ id: 1, side, eco: 'A00', name: 'Line', sans: ['e4'] });
+  it('is Black only when every pick is Black', () => {
+    expect(defaultSide([])).toBe('white');
+    expect(defaultSide([p('black')])).toBe('black');
+    expect(defaultSide([p('black'), p('white')])).toBe('white');
   });
 });

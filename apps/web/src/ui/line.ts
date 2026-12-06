@@ -1,4 +1,5 @@
-import { keyAfterMoves, type EcoGraph } from '@opening-trainer/core';
+import { keyAfterMoves, playFromKey, positionKey, type EcoGraph, type PositionKey } from '@opening-trainer/core';
+import { Chess } from 'chessops/chess';
 import type { Key } from '@lichess-org/chessground/types';
 
 /** One board position along a line: the FEN and the squares of the move that led to it. */
@@ -21,4 +22,20 @@ export function lineFrames(graph: EcoGraph, sans: readonly string[]): LineFrame[
     from = key.value;
   }
   return frames;
+}
+
+/**
+ * Replays UCI moves from the start, up to the first that is not legal: the moves (standard UCI,
+ * with SAN) and the key of every position on the way, the start first.
+ */
+export function walkLine(ucis: readonly string[]): { moves: { uci: string; san: string }[]; keys: PositionKey[] } {
+  const keys = [positionKey(Chess.default())];
+  const moves: { uci: string; san: string }[] = [];
+  for (const uci of ucis) {
+    const played = playFromKey(keys.at(-1)!, uci);
+    if (!played) break;
+    moves.push({ uci: played.uci, san: played.san });
+    keys.push(played.to);
+  }
+  return { moves, keys };
 }

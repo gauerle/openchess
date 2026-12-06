@@ -413,6 +413,54 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     return [...first, ...second];
   }
 
+  it('introduces the move you chose instead of the picked one, and keeps it your choice', () => {
+    // 2.Bc4 chosen in the line builder at the card after 1.e4 e5 (the pick plays 2.Nf3).
+    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited' }]]);
+    const inp = input([], accepted);
+    expect([...inp.rep.cards.keys()]).toEqual([k(0), k(2)]);
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    const writes = session.move('e2e4', ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'new', show: { uci: 'f1c4', text: '2.Bc4' } });
+    expect(session.view.info?.reason).toBe('Your choice');
+    writes.push(...session.move('f1c4', ++t));
+    writes.push(...answerAll(session, () => ++t, inp));
+    expect(writes.filter((w) => w.kind === 'accepted').map((w) => w.kind === 'accepted' && w.key)).toEqual([k(0)]);
+    expect(logs(writes).filter((e) => e.cardKey === k(2)).map((e) => [e.move, e.grade])).toEqual([
+      ['f1c4', null],
+      ['f1c4', 'good'],
+    ]);
+  });
+
+  it('a learned card whose move you change keeps its key and history, and takes only the new move (Review Focus 5)', () => {
+    const log = learnedLog();
+    const before = replay(log, sessionSettings(settings, OFFSET)).get(k(2));
+    expect(before).toBeDefined();
+    // 2.Nf3 learned, then changed to 2.Bc4: the card after 1.e4 e5 is the same position, so the
+    // same card; the card after 2.Nf3 Nc6 is no longer in the repertoire (its log stays).
+    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited' }]]);
+    let t = T0 + 10 * DAY;
+    const inp = input(log, accepted);
+    expect(inp.rep.cards.has(k(4))).toBe(false);
+    const session = new DrillSession(inp, t);
+    expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
+    session.move('e2e4', ++t);
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+
+    // The old move is not accepted any more.
+    expect(session.move('g1f3', ++t)).toEqual([]);
+    expect(session.view.slip).toEqual({ played: 'Nf3' });
+    session.answer(true, ++t);
+    const writes = session.move('f1c4', ++t);
+    expect(logs(writes)).toEqual([
+      { v: 1, ts: t, cardKey: k(2), move: 'f1c4', grade: 'hard', assisted: false, flags: ['slip'], source: 'drill' },
+    ]);
+    expect(writes.some((w) => w.kind === 'accepted')).toBe(false);
+    // The review continues the card's history: one more review on the state it had.
+    expect(session.cardStates.get(k(2))).toMatchObject({ introducedAt: before?.introducedAt, fsrs: { reps: (before?.fsrs?.reps ?? 0) + 1 } });
+    expect(before?.fsrs?.reps).toBeGreaterThan(0);
+  });
+
   it('a sound other order whose most played reply leads back asks for the move you skipped', () => {
     const inp = input();
     let t = T0;

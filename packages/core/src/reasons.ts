@@ -101,3 +101,41 @@ export function gameDataLine(data: OpeningData, key: PositionKey, ply: number): 
   const move = sideToMove(key) === 'white' ? `${number}.${top.san}` : `${number}…${top.san}`;
   return `Next move at your level: ${move} in ${percent(total > 0 ? top.games / total : 0)} of games ${FROM_GAME_DATA}`;
 }
+
+/**
+ * Why a line stops after your move (DIRECTIVES.md §4.2): checkmate; the advantage stop with
+ * `practicalEstimate`'s expected score and the games at your rating that reached the position
+ * (`expected` is missing when there is no estimate); the repertoire depth; or no reply above the
+ * coverage goal.
+ */
+export type LineEnd =
+  | { stop: 'checkmate' }
+  | { stop: 'advantage'; expected?: number; points: number; games: number }
+  | { stop: 'depth'; depth: number }
+  | { stop: 'goal' };
+
+/** Half points as written in a score table: 120, 120.5. */
+function halfPoints(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+/**
+ * The "Line ends: …" line, shared by the drill and the line builder, e.g. "Line ends: advantage,
+ * about 71% at your level, 450 of 600 games (from game data)". The games part only when there are
+ * games; the depth line states a setting, so it carries no game-data label.
+ */
+export function lineEndText(end: LineEnd): string {
+  switch (end.stop) {
+    case 'checkmate':
+      return 'Line ends: checkmate';
+    case 'advantage': {
+      if (end.expected === undefined) return 'Line ends: advantage';
+      const games = end.games > 0 ? `, ${halfPoints(end.points)} of ${end.games} games` : '';
+      return `Line ends: advantage, about ${Math.round(end.expected * 100)}% at your level${games} ${FROM_GAME_DATA}`;
+    }
+    case 'depth':
+      return `Line ends: repertoire depth, ${end.depth} of your moves`;
+    case 'goal':
+      return `Line ends: no reply above your goal ${FROM_GAME_DATA}`;
+  }
+}

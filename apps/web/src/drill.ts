@@ -9,6 +9,8 @@ import {
   isDue,
   isSound,
   learningItems,
+  lineEnd,
+  lineEndText,
   localDayStart,
   nameLabel,
   newCardsLeft,
@@ -17,14 +19,11 @@ import {
   playFromKey,
   playMove,
   positionKey,
-  practicalEstimate,
-  practicalModelFor,
   promptShown,
   reasonText,
   replay,
   retryItem,
   startItem,
-  terminalEvaluation,
   type AcceptedEntry,
   type Card,
   type CardState,
@@ -135,11 +134,6 @@ export function dueInText(ms: number): string {
 /** A move with its number: ply 0 is "1.e4", ply 1 "1…c5". */
 export function moveText(ply: number, san: string): string {
   return `${Math.floor(ply / 2) + 1}${ply % 2 === 0 ? '.' : '…'}${san}`;
-}
-
-/** Half points as written in a score table: 120, 120.5. */
-function points(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toFixed(1);
 }
 
 function squares(uci: string): [string, string] {
@@ -805,27 +799,12 @@ export class DrillSession {
     return next ? { why, next: `Next lesson: ${nameLabel(next.name)}` } : { why };
   }
 
+  /** The shared "Line ends: …" text (core `lineEnd`, `lineEndText`) for the position after the card's move. */
   private stopText(card: Card): string | undefined {
     const { data, rep, settings } = this.input;
-    const tree = rep.sides[card.side];
     const to = playFromKey(card.key, card.accepted[0] ?? '')?.to;
     if (to === undefined) return undefined;
-    if (card.stop === 'advantage') {
-      if (terminalEvaluation(to)?.mate !== undefined) return 'Line ends: checkmate';
-      const model = practicalModelFor(data.meta);
-      // Judged where the position entered the tree: after the card of its first parent move.
-      const parent = tree.parents.get(to)?.[0];
-      const ply = (parent ? (rep.cards.get(parent.from)?.ply ?? card.ply) : card.ply) + 1;
-      const reach = tree.reach.get(to) ?? card.reach;
-      const estimate = model && practicalEstimate(data, model, card.side, to, ply, reach, repertoireSettings(settings));
-      if (estimate?.expected === undefined) return 'Line ends: advantage';
-      const games = estimate.games > 0 ? `, ${points(estimate.points)} of ${estimate.games} games` : '';
-      return `Line ends: advantage, about ${Math.round(estimate.expected * 100)}% at your level${games} ${FROM_GAME_DATA}`;
-    }
-    if (card.stop === 'depth') return `Line ends: repertoire depth, ${settings.depth} of your moves`;
-    const goesOn = [...rep.cards.values()].some(
-      (c) => c.side === card.side && tree.parents.get(c.key)?.some((p) => p.from === to),
-    );
-    return goesOn ? undefined : `Line ends: no reply above your goal ${FROM_GAME_DATA}`;
+    const end = lineEnd(data, rep, card.side, to, repertoireSettings(settings));
+    return end && lineEndText(end);
   }
 }

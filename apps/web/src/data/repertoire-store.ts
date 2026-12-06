@@ -29,14 +29,24 @@ export async function addPick(p: Omit<Pick, 'id'>): Promise<number> {
   return db.picks.add({ side: p.side, eco: p.eco, name: p.name, sans: [...p.sans] });
 }
 
-/** Sets the accepted moves (standard UCI) at one of your positions, replacing any earlier entry. */
+/**
+ * Sets the accepted moves (standard UCI) at one of your positions, replacing any earlier entry,
+ * except that an introduction never replaces a move you chose yourself (source `edited`): your
+ * choice stays "Your choice" even when a drill session that started before it introduces the card
+ * (Task 12 review, Review Focus 5). Throws a `RangeError` for an empty list: a card keeps at least
+ * one accepted move.
+ */
 export async function setAccepted(
   key: PositionKey,
   moves: string[],
   source: 'introduced' | 'edited',
   ts: number,
 ): Promise<void> {
-  await db.repertoire.put({ key, moves: [...moves], source, ts });
+  if (moves.length === 0) throw new RangeError('a card needs at least one accepted move');
+  await db.transaction('rw', db.repertoire, async () => {
+    if (source === 'introduced' && (await db.repertoire.get(key))?.source === 'edited') return;
+    await db.repertoire.put({ key, moves: [...moves], source, ts });
+  });
 }
 
 /** What the repertoire is built from: picks, accepted moves and settings, as stored. */
@@ -186,6 +196,11 @@ export function count(n: number, noun: string): string {
 /** "{cards} cards in {lessons} lessons". */
 export function cardsInLessons(cards: number, lessons: number): string {
   return `${count(cards, 'card')} in ${count(lessons, 'lesson')}`;
+}
+
+/** The side a screen opens on when the route names none: Black when every pick is Black, else White. */
+export function defaultSide(picks: readonly Pick[]): Side {
+  return picks.length > 0 && picks.every((p) => p.side === 'black') ? 'black' : 'white';
 }
 
 /** One side's cards in repertoire order. */

@@ -26,6 +26,23 @@ export function sideFromQuery(query: URLSearchParams): Side | undefined {
   return side === 'white' || side === 'black' ? side : undefined;
 }
 
+const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+
+/** The line builder's route for `side` at the line `ucis` from the start: `/build?side=black&line=e2e4,c7c5`. */
+export function buildRoute(side: Side, ucis: readonly string[]): string {
+  return ucis.length > 0 ? `/build?side=${side}&line=${ucis.join(',')}` : `/build?side=${side}`;
+}
+
+/** The `line` parameter as UCI moves, up to the first entry that is not one. */
+export function lineFromQuery(query: URLSearchParams): string[] {
+  const line: string[] = [];
+  for (const uci of (query.get('line') ?? '').split(',')) {
+    if (!UCI.test(uci)) break;
+    line.push(uci);
+  }
+  return line;
+}
+
 /**
  * The current hash route (compared without its query), its query, and a function to go to another
  * route (no router library).
