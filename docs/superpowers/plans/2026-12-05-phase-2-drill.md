@@ -362,13 +362,13 @@ expect(gameDataLine(d, afterE4, 1)).toBe('Next move at your level: 1…c5 in 28%
 export type Grade = 'again' | 'hard' | 'good';
 export interface LogEntry { v: 1; ts: number; cardKey: PositionKey; move: string; grade: Grade | null; assisted: boolean; flags: string[]; source: 'drill' }
 export interface CardState { key: PositionKey; introducedAt: number; fsrs?: import('ts-fsrs').Card }
-export interface SchedulerSettings { retention: number }
+export interface SchedulerSettings { retention: number; dayStartOffset: number } // ms after UTC midnight at which your local day starts: ((4·60 + new Date().getTimezoneOffset()) mod 1440) minutes, e.g. 7 h at UTC−3 (DIRECTIVES 1.7)
 export function applyEntry(states: ReadonlyMap<PositionKey, CardState>, e: LogEntry, s: SchedulerSettings): Map<PositionKey, CardState>;
 export function replay(log: readonly LogEntry[], s: SchedulerSettings): Map<PositionKey, CardState>;
 export function isDue(state: CardState, now: number, s: SchedulerSettings): boolean;
 export function recall(state: CardState, now: number): number | undefined; // undefined before the first grade
 ```
-`grade: null` with flag `introduced` creates the state (no FSRS card yet; due at once). The first graded entry starts from `createEmptyCard(introducedAt)`. Due: no FSRS card → due; Learning/Relearning → `now ≥ due`; Review → `recall < retention`. Assisted entries with a grade never occur (runner guarantees); `replay` ignores `assisted: true` entries other than introductions.
+`grade: null` with flag `introduced` creates the state (no FSRS card yet; due at once). The first graded entry starts from `createEmptyCard(introducedAt)`. Due: no FSRS card → due; Learning/Relearning → `now ≥ due`; Review → recall at the end of the local day holding `now` < `retention` (due today, DIRECTIVES 1.7). Every time given to ts-fsrs is shifted by −`dayStartOffset`, so its UTC days are your local days from 04:00. `recall` uses fractional elapsed days (FSRS-6 forgetting curve, the card's stability), not the library's whole-day `retrievability`. `replay` applies entries in stable `ts` order. The legacy synchronous ts-fsrs API (FSRS-6) is kept for Phase 2 (deprecated, kept by the library for compatibility; FSRS-7 would be a scheduling change needing the simulator). Assisted entries with a grade never occur (runner guarantees); `replay` ignores `assisted: true` entries other than introductions.
 
 - [ ] **Step 1: Failing tests**
 ```ts
@@ -436,7 +436,7 @@ test('orderResult lists replies by games with their shares and backInLine', ...)
 
 **Interfaces — Consumes:** Tasks 4, 5, 7, 8. **Produces:**
 ```ts
-export interface SessionSettings { newPerDay: number; sessionSize: number; retention: number }
+export interface SessionSettings { newPerDay: number; sessionSize: number; retention: number; dayStartOffset: number } // dayStartOffset as in Task 7; `dayStart` below is the start of the local day holding `now`, derived from it (DIRECTIVES 1.7)
 export function buildSession(rep: Repertoire, lessons: readonly Lesson[], states: ReadonlyMap<PositionKey, CardState>,
   log: readonly LogEntry[], s: SessionSettings, now: number, dayStart: number): Item[];
 export function learningItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState>, s: SessionSettings, now: number, exclude: ReadonlySet<PositionKey>): Item[];

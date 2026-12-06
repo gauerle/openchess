@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.6 · 2026-12-05 · Status: approved for version 1 (personal test build)
+Version 1.7 · 2026-12-05 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.7:** the schedule counts days in your local day, starting at 04:00; a card is due today when its recall will be below `requestRetention` by the end of your local day; the review log is replayed in time order (§5.2, §5.3) (founder, 2026-12-05).
 
 **Changes in 1.6:** book first: a line never stops at advantage while ECO theory continues after your move; the games counted are all games at your rating that reached the position; with no engine estimate there is no advantage stop (§4.2) (founder, 2026-12-05).
 
@@ -130,6 +132,9 @@ In both cases the drill shows the facts behind it, per reply, from game data: wh
 - **Target retention** (`requestRetention`): 0.9, user setting.
 - **Default FSRS parameters** until the user has a few hundred reviews; then personalise.
 - Same-day learning-step repetitions do not count toward the accuracy check.
+- **Days are your local days**, starting at 04:00 in your timezone (a late-evening session belongs to the same day as its start). FSRS's day counting uses this day, not UTC. **[H]** to compare in the learner simulator when it exists (founder, 2026-12-05).
+- **Due today:** a card past its learning steps is due when its recall probability will be below `requestRetention` by the end of your local day (recall measured in fractional days). **[H]** as above (founder, 2026-12-05).
+- The review log is replayed in time order, so entries written out of order (a clock set back, an import, games) never break or reorder the schedule.
 
 ### 5.3 Choosing what to study
 
@@ -137,7 +142,7 @@ In both cases the drill shows the facts behind it, per reply, from game data: wh
 
 **Session order**
 1. **Due reviews**, ranked by **priority = reach probability × (1 − recall probability) × boost**, presented in repertoire order.
-2. **Compression:** prefer lines that pass through the most due cards. A card counts as due when its recall probability is below `requestRetention`.
+2. **Compression:** prefer lines that pass through the most due cards. A card counts as due when its recall probability will be below `requestRetention` by the end of your local day (§5.2).
 3. **New material**, ranked by reach probability, within the daily limit, subject to the interference rule (§5.4).
 
 **Boost from your games** = 1 + min(2, 0.5 × smoothed count of times you left prep at that position), with game weights halving every 60 days.
