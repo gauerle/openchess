@@ -1,3 +1,55 @@
+import type { OpeningData } from '@opening-trainer/core';
+import { useEffect, useState } from 'react';
+import bundleUrl from '../../../data/bundles/2025-09-800-rapid.sqlite.gz?url';
+import { loadBundle } from './data/bundle';
+import { loadEco, type EcoData } from './data/eco';
+import { useHashRoute } from './routes';
+import { Home } from './ui/Home';
+import { Openings } from './ui/Openings';
+
+type AppData =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; data: OpeningData; eco: EcoData };
+
+const NAV = [
+  { route: '/', label: 'Home' },
+  { route: '/openings', label: 'Openings' },
+];
+
 export function App() {
-  return <h1>Opening Trainer</h1>;
+  const [route] = useHashRoute();
+  const [app, setApp] = useState<AppData>({ status: 'loading' });
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([loadBundle(bundleUrl), Promise.resolve().then(loadEco)]).then(
+      ([data, eco]) => !cancelled && setApp({ status: 'ready', data, eco }),
+      (error: unknown) => !cancelled && setApp({ status: 'error', message: String(error) }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <div className="mx-auto max-w-5xl p-4 text-stone-900">
+      <nav className="mb-6 flex gap-4 border-b border-stone-200 pb-2">
+        {NAV.map((item) => (
+          <a
+            key={item.route}
+            href={`#${item.route}`}
+            className={route === item.route ? 'font-semibold' : 'text-stone-600 hover:text-stone-900'}
+          >
+            {item.label}
+          </a>
+        ))}
+      </nav>
+      <main>
+        {app.status === 'loading' && <p>Loading the opening data…</p>}
+        {app.status === 'error' && <p className="text-red-700">Could not load the opening data: {app.message}</p>}
+        {app.status === 'ready' && (route === '/openings' ? <Openings eco={app.eco} /> : <Home data={app.data} />)}
+      </main>
+    </div>
+  );
 }

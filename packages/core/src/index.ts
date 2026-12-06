@@ -3,6 +3,7 @@ export { normaliseKey, positionKey, type KeyError, type PositionKey } from './po
 export { keyAfterMoves, replaySan, type ReplayError } from './replay';
 export { normaliseUci, standardUci } from './uci';
 export { parseEcoTsv, sansFromMovetext, type EcoLine, type EcoParseError } from './eco/parse';
+export { searchEco } from './eco/search';
 export { buildEcoGraph, ecoNameAt, type EcoBuildError, type EcoEdge, type EcoGraph, type EcoNode } from './eco/graph';
 export {
   openingDataFromRows,
