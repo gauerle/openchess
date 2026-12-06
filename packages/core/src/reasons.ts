@@ -1,0 +1,99 @@
+import { sideToMove, type Evaluation, type OpeningData } from './opening-data';
+import type { PositionKey } from './position-key';
+import type { MoveReason } from './practical';
+import type { Pick } from './repertoire';
+
+const FROM_GAME_DATA = '(from game data)';
+
+/**
+ * How often a position is reached, as "about 1 in N games": N = round(1 / reach) below 20, else
+ * 1 / reach to two significant digits. Reach 1 is "every game".
+ */
+export function aboutOneIn(reach: number): string {
+  if (reach >= 1) return 'every game';
+  const inverse = 1 / reach;
+  const n = inverse < 20 ? Math.round(inverse) : Number(inverse.toPrecision(2));
+  if (n <= 1) return 'almost every game';
+  return `about 1 in ${n} games`;
+}
+
+/**
+ * An evaluation from White's point of view: pawns with one decimal ("+0.2", "−1.5" with a minus
+ * sign, "0.0" when it rounds to level), or "#N" for mate ("#-2" when Black mates).
+ * With neither cp nor mate it reads as level, as `winPercent` does.
+ */
+export function formatEval(e: Evaluation): string {
+  if (e.mate !== undefined) return `#${e.mate}`;
+  const cp = e.cp ?? 0;
+  const tenths = Math.round(Math.abs(cp) / 10);
+  if (tenths === 0) return '0.0';
+  const pawns = (tenths / 10).toFixed(1);
+  return cp > 0 ? `+${pawns}` : `−${pawns}`;
+}
+
+/**
+ * The bundle's rating band and time control, e.g. "rapid, 800–999". `meta.rating_band` is written
+ * by the pipeline as "low-high" for the range [low, high), so it reads as low–(high − 1). A band in
+ * another form is shown as stored; a missing part is left out; with neither, "your level".
+ */
+export function bandLabel(meta: OpeningData['meta']): string {
+  const parts: string[] = [];
+  if (meta.time_control) parts.push(meta.time_control);
+  const band = meta.rating_band;
+  if (band) {
+    const range = /^(\d+)-(\d+)$/.exec(band);
+    parts.push(range ? `${range[1]}–${Number(range[2]) - 1}` : band);
+  }
+  return parts.length > 0 ? parts.join(', ') : 'your level';
+}
+
+/** The label for a card or lesson name: the start position has none and shows "Starting position". */
+export function nameLabel(name: string): string {
+  return name === '' ? 'Starting position' : name;
+}
+
+/** A share in [0, 1] as a whole percentage; above 0 but rounding to 0 reads "under 1%". */
+function percent(share: number): string {
+  const rounded = Math.round(share * 100);
+  return rounded === 0 && share > 0 ? 'under 1%' : `${rounded}%`;
+}
+
+/**
+ * The reason line for a move. `practical`, `popular-no-eval` and `introduced` state the bundle's
+ * numbers in the reason (share at the band, and the engine score when there is an evaluation),
+ * labelled "(from game data)". `pick` names the pick `reason.pickId` among `picks`; `edited` is
+ * the user's own choice.
+ */
+export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: readonly Pick[] = []): string {
+  switch (r.rule) {
+    case 'pick': {
+      const pick = picks.find((p) => p.id === r.pickId);
+      return pick ? `From the line you picked: ${nameLabel(pick.name)}` : 'From the line you picked';
+    }
+    case 'edited':
+      return 'Your choice';
+    case 'practical':
+    case 'popular-no-eval':
+    case 'introduced': {
+      const band = bandLabel(meta);
+      const played = r.games > 0 ? `Played in ${percent(r.share)} of games at ${band}` : `No games with this move at ${band}`;
+      const engine = r.evaluation ? `, engine ${formatEval(r.evaluation)}` : '';
+      return `${played}${engine} ${FROM_GAME_DATA}`;
+    }
+  }
+}
+
+/**
+ * The most played move from `key` (at `ply`, the start being ply 0) with its share of the in-band
+ * games from the position, e.g. "Next move at your level: 1…c5 in 28% of games (from game data)".
+ * `undefined` when the position is not in the data or has no moves.
+ */
+export function gameDataLine(data: OpeningData, key: PositionKey, ply: number): string | undefined {
+  const position = data.positions.get(key);
+  const top = position?.moves[0];
+  if (!position || !top) return undefined;
+  const total = position.moves.reduce((sum, m) => sum + m.games, 0);
+  const number = Math.floor(ply / 2) + 1;
+  const move = sideToMove(key) === 'white' ? `${number}.${top.san}` : `${number}…${top.san}`;
+  return `Next move at your level: ${move} in ${percent(total > 0 ? top.games / total : 0)} of games ${FROM_GAME_DATA}`;
+}

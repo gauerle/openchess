@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import {
+  aboutOneIn,
+  bandLabel,
+  formatEval,
+  gameDataLine,
+  keyAfterMoves,
+  nameLabel,
+  reasonText,
+  type MoveReason,
+  type Pick,
+  type PositionKey,
+} from '../src/index';
+import { BAND_META, fixtureData } from './opening-fixture';
+
+function key(sans: string[]): PositionKey {
+  const result = keyAfterMoves(sans);
+  if (!result.ok) throw new Error(`illegal line ${sans.join(' ')}`);
+  return result.value;
+}
+
+const meta = Object.fromEntries(BAND_META);
+
+describe('aboutOneIn', () => {
+  it('says every game at reach 1', () => {
+    expect(aboutOneIn(1)).toBe('every game');
+  });
+
+  it('rounds 1 / reach below 20', () => {
+    expect(aboutOneIn(0.25)).toBe('about 1 in 4 games');
+    expect(aboutOneIn(0.06)).toBe('about 1 in 17 games');
+  });
+
+  it('keeps two significant digits from 20 up', () => {
+    expect(aboutOneIn(0.0137)).toBe('about 1 in 73 games');
+    expect(aboutOneIn(0.00313)).toBe('about 1 in 320 games');
+    expect(aboutOneIn(0.0004)).toBe('about 1 in 2500 games');
+  });
+
+  it('does not say 1 in 1 for a reach just below 1', () => {
+    expect(aboutOneIn(0.8)).toBe('almost every game');
+  });
+});
+
+describe('formatEval', () => {
+  it('shows centipawns as pawns with one decimal, from White', () => {
+    expect(formatEval({ cp: 23, depth: 1 })).toBe('+0.2');
+    expect(formatEval({ cp: -150, depth: 1 })).toBe('−1.5');
+  });
+
+  it('shows a level score without a sign', () => {
+    expect(formatEval({ cp: 0, depth: 1 })).toBe('0.0');
+    expect(formatEval({ cp: -4, depth: 1 })).toBe('0.0');
+  });
+
+  it('rounds halves away from zero on both sides', () => {
+    expect(formatEval({ cp: 25, depth: 1 })).toBe('+0.3');
+    expect(formatEval({ cp: -25, depth: 1 })).toBe('−0.3');
+  });
+
+  it('shows mate in N with its sign', () => {
+    expect(formatEval({ mate: 3, depth: 1 })).toBe('#3');
+    expect(formatEval({ mate: -2, depth: 1 })).toBe('#-2');
+  });
+});
+
+describe('bandLabel', () => {
+  it('reads the bundle band [low, high) as low–(high − 1), after the time control', () => {
+    expect(bandLabel(meta)).toBe('rapid, 800–999');
+    expect(bandLabel({ rating_band: '1600-1800', time_control: 'blitz' })).toBe('blitz, 1600–1799');
+  });
+
+  it('keeps what the meta has when a part is missing', () => {
+    expect(bandLabel({ time_control: 'rapid' })).toBe('rapid');
+    expect(bandLabel({ rating_band: '800-1000' })).toBe('800–999');
+    expect(bandLabel({ rating_band: 'all', time_control: 'rapid' })).toBe('rapid, all');
+  });
+
+  it('says your level when the meta has neither', () => {
+    expect(bandLabel({})).toBe('your level');
+  });
+});
+
+describe('nameLabel', () => {
+  it('shows the fixed label for the unnamed start position', () => {
+    expect(nameLabel('')).toBe('Starting position');
+    expect(nameLabel('Sicilian Defense')).toBe('Sicilian Defense');
+  });
+});
+
+describe('reasonText', () => {
+  const c5: MoveReason = {
+    uci: 'c7c5',
+    san: 'c5',
+    games: 500,
+    share: 0.28,
+    evaluation: { cp: 30, depth: 30 },
+    rule: 'practical',
+  };
+  const picks: Pick[] = [
+    { id: 1, side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] },
+    { id: 2, side: 'white', eco: 'C50', name: 'Italian Game', sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'] },
+  ];
+
+  it('practical: share at the band and the engine score, from game data', () => {
+    expect(reasonText(c5, meta)).toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
+  });
+
+  it('popular-no-eval: share only', () => {
+    const { evaluation: _, ...noEval } = c5;
+    expect(reasonText({ ...noEval, rule: 'popular-no-eval' }, meta)).toBe(
+      'Played in 28% of games at rapid, 800–999 (from game data)',
+    );
+  });
+
+  it('introduced: the same numbers as practical, without the engine part when there is no evaluation', () => {
+    expect(reasonText({ ...c5, rule: 'introduced' }, meta)).toBe(
+      'Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)',
+    );
+    const { evaluation: _, ...noEval } = c5;
+    expect(reasonText({ ...noEval, rule: 'introduced' }, meta)).toBe(
+      'Played in 28% of games at rapid, 800–999 (from game data)',
+    );
+  });
+
+  it('a move with no games in the band says so', () => {
+    expect(reasonText({ ...c5, games: 0, share: 0, rule: 'introduced' }, meta)).toBe(
+      'No games with this move at rapid, 800–999, engine +0.3 (from game data)',
+    );
+  });
+
+  it('a share that rounds to 0% reads as under 1%', () => {
+    expect(reasonText({ ...c5, games: 3, share: 0.004 }, meta)).toBe(
+      'Played in under 1% of games at rapid, 800–999, engine +0.3 (from game data)',
+    );
+  });
+
+  it('pick: names the pick by reason.pickId', () => {
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 2 }, meta, picks)).toBe('From the line you picked: Italian Game');
+  });
+
+  it('pick: without the pick at hand, no name', () => {
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 9 }, meta, picks)).toBe('From the line you picked');
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 1 }, meta)).toBe('From the line you picked');
+  });
+
+  it('edited: your choice', () => {
+    expect(reasonText({ ...c5, rule: 'edited' }, meta)).toBe('Your choice');
+  });
+});
+
+describe('gameDataLine', () => {
+  // Replies to 1.e4 sum to 1,000 games: c5 280, e5 270, e6 250, c6 200.
+  const d = fixtureData(
+    [
+      { line: [], san: 'e4', games: 1000 },
+      { line: [], san: 'd4', games: 600 },
+      { line: ['e4'], san: 'c5', games: 280 },
+      { line: ['e4'], san: 'e5', games: 270 },
+      { line: ['e4'], san: 'e6', games: 250 },
+      { line: ['e4'], san: 'c6', games: 200 },
+      { line: ['e4', 'c5'], san: 'Nf3', games: 280 },
+      { line: ['e4', 'c5', 'Nf3'], san: 'd6', games: 100 },
+      { line: ['e4', 'c5', 'Nf3'], san: 'Nc6', games: 180 },
+    ],
+    BAND_META,
+  );
+  const afterE4 = key(['e4']);
+
+  it('names the most played move with its share, Black to move', () => {
+    expect(gameDataLine(d, afterE4, 1)).toBe('Next move at your level: 1…c5 in 28% of games (from game data)');
+    expect(gameDataLine(d, key(['e4', 'c5', 'Nf3']), 3)).toBe(
+      'Next move at your level: 2…Nc6 in 64% of games (from game data)',
+    );
+  });
+
+  it('numbers a White move with a dot', () => {
+    expect(gameDataLine(d, key([]), 0)).toBe('Next move at your level: 1.e4 in 63% of games (from game data)');
+    expect(gameDataLine(d, key(['e4', 'c5']), 2)).toBe('Next move at your level: 2.Nf3 in 100% of games (from game data)');
+  });
+
+  it('has nothing to say where the data has no move', () => {
+    expect(gameDataLine(d, key(['e4', 'e5']), 2)).toBeUndefined();
+    expect(gameDataLine(d, key(['a4']), 1)).toBeUndefined();
+  });
+});
