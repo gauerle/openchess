@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.14 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.15 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.15:** saving settings that drop learned cards asks first, as the line builder does; a new version of the app is offered with "New version — Reload" and never switches under an open page; no "off" for the advantage stop and no home-screen install before Milestone 0 (§4.2, §10) (founder, 2026-12-06).
 
 **Changes in 1.14:** in the line builder, a change that drops cards you have learned asks first; their history is kept and returns with the line (§4.2) (founder, 2026-12-06).
 
@@ -99,7 +101,7 @@ Existing tools each solve part of the problem:
     **Book first:** a line never stops at advantage while the position after your move still has ECO theory after it (the ECO data continues from it). The main line of the opening is covered first; once the book ends, each common reply gets its own sequence until the advantage stop or the depth limit. Theory is matched by position, so any move order into it counts.
     A checkmate you deliver always stops a line, whether or not a fitted curve exists for the bundle. The decision belongs to the position, so every move order that reaches it gets the same answer.
   - **When a line stops,** the app says why, with the numbers ("from game data"), and points to the next variation to train: the next lesson in order, or in the line builder the nearest branch of yours still open.
-- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06).
+- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06). The same applies when a change of settings (coverage goal, depth, advantage stop) would drop learned cards (1.15).
 
 ### 4.3 Reach probability
 - Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position (transpositions get their extra weight).
@@ -254,7 +256,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | Repository | pnpm workspaces (add Turborepo only if builds get slow) |
 | `packages/core` | TypeScript, no UI: `chessops` (rules, PGN with comments), `ts-fsrs`, position keys, graph, scheduler, grading. Deterministic; takes the clock as input |
 | `packages/sim` | Learner simulator: simulated learners (FSRS as "true" memory) to compare scheduling rules |
-| `apps/web` | React + Vite, PWA, Tailwind, `chessground` board, `sql.js` for the bundle, Stockfish WASM on demand |
+| `apps/web` | React + Vite, PWA (works offline after one visit; a new version is offered with "New version — Reload", never switched under an open page), Tailwind, `chessground` board, `sql.js` for the bundle, Stockfish WASM on demand |
 | `tools/pipeline` | Python + DuckDB (§9) |
 | Storage (version 1) | IndexedDB through **Dexie**. Stores: `reviewLog`, `repertoire` (accepted moves per position), `picks` (the ECO lines you chose), `explanations`, `settings`. No card store: card state is rebuilt from the log. `imports` is added with game import (§7) through a later database version (founder, 2026-12-06) |
 | Review log | Append-only. Each entry: `{ v, ts, cardKey, move, grade, assisted, flags, source }` where `source` is drill or game. Card state is always rebuilt by replaying the log. `v` is the log format version, with written migrations |
