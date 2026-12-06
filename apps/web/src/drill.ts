@@ -12,6 +12,7 @@ import {
   nameLabel,
   newCardsLeft,
   orderResult,
+  percent,
   playFromKey,
   playMove,
   positionKey,
@@ -52,8 +53,8 @@ const START = positionKey(Chess.default());
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** How far ahead `nextDueAt` looks, in local days. */
-const MAX_DAYS = 36_600;
+/** How far ahead `nextDueAt` looks: 2^16 local days, about 180 years. */
+const MAX_DOUBLINGS = 16;
 const FROM_GAME_DATA = '(from game data)';
 
 /** The settings for core's scheduler and session builder, with this session's day-start offset. */
@@ -86,17 +87,37 @@ export function todayCounts(
  * The first moment at or after `now` at which the card is due: `now` when it is due already; a
  * card in a learning step at its step's end; a card in review at the start of the first local day
  * by whose end its recall falls below the target (DIRECTIVES.md 1.7 §5.2). `undefined` when that
- * is more than 100 years away.
+ * is more than about 180 years away.
+ *
+ * `isDue` only turns from false to true as time passes (a step ends; recall only falls), and it
+ * changes only at the step's end or at the start of a local day. So the answer is the step's end
+ * when the card is due then and no earlier day start is, else the first day start at which it is
+ * due, found by doubling the number of days, then halving the interval.
  */
 export function nextDueAt(state: CardState, now: number, s: SessionSettings): number | undefined {
   if (isDue(state, now, s)) return now;
-  const due = state.fsrs?.due.getTime();
-  let day = localDayStart(now, s.dayStartOffset) + DAY;
-  for (let k = 0; k < MAX_DAYS; k++, day += DAY) {
-    if (due !== undefined && due > now && due < day && isDue(state, due, s)) return due;
-    if (isDue(state, day, s)) return day;
+  const first = localDayStart(now, s.dayStartOffset) + DAY;
+  const dueOn = (k: number) => isDue(state, first + k * DAY, s);
+  let day: number | undefined;
+  // Not due on day `lo` (−1: none checked yet); doubling `hi` until it is due.
+  let lo = -1;
+  let hi = 0;
+  while (hi < 2 ** MAX_DOUBLINGS && !dueOn(hi)) {
+    lo = hi;
+    hi = hi === 0 ? 1 : hi * 2;
   }
-  return undefined;
+  if (dueOn(hi)) {
+    // Due on day `hi`, not on day `lo`: halve the gap.
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (dueOn(mid)) hi = mid;
+      else lo = mid;
+    }
+    day = first + hi * DAY;
+  }
+  const due = state.fsrs?.due.getTime();
+  if (due !== undefined && due > now && (day === undefined || due < day) && isDue(state, due, s)) return due;
+  return day;
 }
 
 /** "Next card due in 7 min" (minutes under an hour, hours under two days, then days); "now" when due. */
@@ -111,12 +132,6 @@ export function dueInText(ms: number): string {
 /** A move with its number: ply 0 is "1.e4", ply 1 "1…c5". */
 export function moveText(ply: number, san: string): string {
   return `${Math.floor(ply / 2) + 1}${ply % 2 === 0 ? '.' : '…'}${san}`;
-}
-
-/** A share in [0, 1] as a whole percentage; above 0 but rounding to 0 reads "under 1%". */
-function percent(share: number): string {
-  const rounded = Math.round(share * 100);
-  return rounded === 0 && share > 0 ? 'under 1%' : `${rounded}%`;
 }
 
 /** Half points as written in a score table: 120, 120.5. */
@@ -184,7 +199,8 @@ export interface Summary {
 }
 
 export interface DrillView {
-  status: 'running' | 'line-ends' | 'finished';
+  /** `error`: stopped after a write failed (`stop`); it takes no more moves. */
+  status: 'running' | 'line-ends' | 'finished' | 'error';
   board: BoardView;
   /** Waiting for your move on the board. */
   prompt?: PromptView;
@@ -255,6 +271,16 @@ export class DrillSession {
   /** The states after every entry so far (equal to a replay of the log). */
   get cardStates(): ReadonlyMap<PositionKey, CardState> {
     return this.states;
+  }
+
+  /**
+   * Stops the session: a write failed, so the stored log no longer matches the session's states.
+   * No more moves, answers or continues are taken.
+   */
+  stop(): void {
+    this.status = 'error';
+    delete this.prompt;
+    delete this.info;
   }
 
   /** Your move on the board (UCI, either castling form). Returns what to write, in order. */
@@ -343,9 +369,14 @@ export class DrillSession {
       case 'line':
         this.board = { ...this.board, fen: effect.key };
         delete this.board.arrow;
+        delete this.board.lastMove;
         return;
       case 'prompt': {
-        if (this.board.fen !== effect.key) this.board = { ...this.board, fen: effect.key };
+        // Back on the card (after a slip): your missed move is no longer the last move.
+        if (this.board.fen !== effect.key) {
+          this.board = { ...this.board, fen: effect.key };
+          delete this.board.lastMove;
+        }
         const step = this.runner?.item.steps[this.runner.index];
         const card = step && this.input.rep.cards.get(step.key);
         this.prompt = { seq: ++this.seq, key: effect.key, mode: effect.mode, name: nameLabel(card?.name ?? '') };
@@ -433,7 +464,8 @@ export class DrillSession {
   private nextItem(now: number, writes: Write[]): void {
     let item = this.items.shift() ?? this.retries.shift();
     if (!item) {
-      this.items.push(...learningItems(this.input.rep, this.states, this.s, now, this.pendingKeys()));
+      // Nothing is pending here (no items or retries left), so nothing is excluded.
+      this.items.push(...learningItems(this.input.rep, this.states, this.s, now, new Set()));
       item = this.items.shift();
     }
     delete this.prompt;
@@ -447,15 +479,6 @@ export class DrillSession {
     const result = startItem(item, now);
     this.runner = result.state;
     for (const effect of result.effects) this.effect(effect, now, 0, writes);
-  }
-
-  /** The cards still waiting in the session (items and retries not yet run). */
-  private pendingKeys(): Set<PositionKey> {
-    const keys = new Set<PositionKey>();
-    for (const item of [...this.items, ...this.retries]) {
-      for (const st of item.steps) if (st.mine && st.mode !== 'auto') keys.add(st.key);
-    }
-    return keys;
   }
 
   private finish(now: number): void {
@@ -480,7 +503,7 @@ export class DrillSession {
   }
 
   private left(): number {
-    if (this.status === 'finished') return 0;
+    if (this.status === 'finished' || this.status === 'error') return 0;
     const asked = (steps: Item['steps']) => steps.filter((st) => st.mine && st.mode !== 'auto').length;
     let n = 0;
     if (this.status === 'running' && this.item && this.runner) n += asked(this.item.steps.slice(this.runner.index));

@@ -6,9 +6,9 @@ import { parseFen } from 'chessops/fen';
 import { parseSquare } from 'chessops/util';
 import { useMemo, useRef, useState } from 'react';
 import { dayStartOffset, now } from '../clock';
-import { appendLog } from '../data/db';
+import { DrillWriter } from '../data/drill-writer';
 import type { EcoData } from '../data/eco';
-import { setAccepted, useRepertoire, type RepertoireView } from '../data/repertoire-store';
+import { useRepertoire, type RepertoireView } from '../data/repertoire-store';
 import { useReviewLog } from '../data/review-log';
 import { DrillSession, type DrillView, type Write } from '../drill';
 import { Board } from './Board';
@@ -49,11 +49,6 @@ function uciOf(fen: PositionKey, orig: Key, dest: Key): string {
   return `${orig}${dest}${promotes ? 'q' : ''}`;
 }
 
-async function perform(write: Write): Promise<void> {
-  if (write.kind === 'log') await appendLog(write.entry);
-  else await setAccepted(write.key, write.moves, 'introduced', write.ts);
-}
-
 function DrillScreen({ view, log }: DrillScreenProps) {
   const [session] = useState(
     () =>
@@ -73,52 +68,74 @@ function DrillScreen({ view, log }: DrillScreenProps) {
   );
   const [, setTick] = useState(0);
   const [saveError, setSaveError] = useState<string>();
-  const pending = useRef(Promise.resolve());
+  // The first failed write stops the session: the stored log no longer matches it.
+  const onError = useRef((_: unknown) => {});
+  onError.current = (error: unknown) => {
+    session.stop();
+    // The message is followed by ". Reload to continue.": drop its own final period.
+    setSaveError(errorMessage(error).replace(/\.$/, ''));
+  };
+  const [writer] = useState(() => new DrillWriter((error) => onError.current(error)));
 
-  /** Runs a session call, then performs its writes in order, one after the other. */
+  /** Runs a session call, then queues its writes, performed in order one after the other. */
   const run = (call: () => Write[]) => {
     const writes = call();
     setTick((t) => t + 1);
-    for (const write of writes) {
-      pending.current = pending.current
-        .then(() => perform(write))
-        .catch((error: unknown) => setSaveError(errorMessage(error)));
-    }
+    writer.push(writes);
   };
 
   const v = session.view;
   const board = v.board;
   const dests = useMemo(() => legalDests(board.fen), [board.fen]);
+  const stopped = v.status === 'error';
 
-  if (v.status === 'finished' && v.summary) {
-    return (
-      <>
-        {saveError && <SaveError message={saveError} />}
-        <Summary summary={v.summary} />
-      </>
-    );
-  }
+  if (v.status === 'finished' && v.summary) return <Summary summary={v.summary} />;
 
+  const boardProps = {
+    fen: board.fen,
+    orientation: board.orientation,
+    lastMove: board.lastMove as [Key, Key] | undefined,
+    arrow: board.arrow as [Key, Key] | undefined,
+  };
   return (
     <section className="grid gap-6 md:grid-cols-[minmax(0,480px)_1fr]">
-      <div data-testid="board" data-orientation={board.orientation}>
-        <Board
-          fen={board.fen}
-          orientation={board.orientation}
-          lastMove={board.lastMove as [Key, Key] | undefined}
-          arrow={board.arrow as [Key, Key] | undefined}
-          version={board.version}
-          play={{
-            color: v.prompt ? board.orientation : undefined,
-            dests,
-            onMove: (orig, dest) => run(() => session.move(uciOf(board.fen, orig, dest), now())),
-          }}
-        />
+      <div
+        data-testid="board"
+        data-orientation={board.orientation}
+        role="group"
+        aria-label={v.prompt ? 'Board, your move' : 'Board'}
+      >
+        {stopped ? (
+          // A board made without `play` is view-only.
+          <Board key="stopped" {...boardProps} />
+        ) : (
+          <Board
+            key="playing"
+            {...boardProps}
+            version={board.version}
+            play={{
+              color: v.prompt ? board.orientation : undefined,
+              dests,
+              onMove: (orig, dest) => run(() => session.move(uciOf(board.fen, orig, dest), now())),
+            }}
+          />
+        )}
       </div>
-      <div className="space-y-4">
-        <p className="text-sm text-stone-600">{v.left} left</p>
-        {saveError && <SaveError message={saveError} />}
-        <Panel view={v} onSlip={(slip) => run(() => session.answer(slip, now()))} onContinue={() => run(() => session.continue(now()))} />
+      <div className="space-y-4" aria-live="polite">
+        {stopped ? (
+          <p role="alert" className="text-red-700">
+            Could not save your answer: {saveError ?? 'unknown error'}. Reload to continue.
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-stone-600">{v.left} left</p>
+            <Panel
+              view={v}
+              onSlip={(slip) => run(() => session.answer(slip, now()))}
+              onContinue={() => run(() => session.continue(now()))}
+            />
+          </>
+        )}
       </div>
     </section>
   );
@@ -190,13 +207,5 @@ function Panel({ view, onSlip, onContinue }: PanelProps) {
         </div>
       )}
     </>
-  );
-}
-
-function SaveError({ message }: { message: string }) {
-  return (
-    <p role="alert" className="text-sm text-red-700">
-      Could not save your answer: {message}
-    </p>
   );
 }

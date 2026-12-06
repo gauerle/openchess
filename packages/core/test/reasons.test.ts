@@ -10,6 +10,7 @@ import {
   type MoveReason,
   type Pick,
   type PositionKey,
+  percent,
 } from '../src/index';
 import { BAND_META, fixtureData } from './opening-fixture';
 
@@ -85,6 +86,16 @@ describe('bandLabel', () => {
 
   it('says your level when the meta has neither', () => {
     expect(bandLabel({})).toBe('your level');
+  });
+});
+
+describe('percent', () => {
+  it('reads a share as a whole percentage, and a share above 0 that rounds to 0 as under 1%', () => {
+    expect(percent(0.61)).toBe('61%');
+    expect(percent(0.005)).toBe('1%');
+    expect(percent(0.004)).toBe('under 1%');
+    expect(percent(0)).toBe('0%');
+    expect(percent(1)).toBe('100%');
   });
 });
 

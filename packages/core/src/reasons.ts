@@ -56,7 +56,7 @@ export function nameLabel(name: string): string {
 }
 
 /** A share in [0, 1] as a whole percentage; above 0 but rounding to 0 reads "under 1%". */
-function percent(share: number): string {
+export function percent(share: number): string {
   const rounded = Math.round(share * 100);
   return rounded === 0 && share > 0 ? 'under 1%' : `${rounded}%`;
 }

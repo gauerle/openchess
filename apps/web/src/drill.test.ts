@@ -1,7 +1,9 @@
+import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import {
   buildEcoGraph,
   buildRepertoire,
+  isDue,
   keyAfterMoves,
   openingDataFromRows,
   replay,
@@ -17,6 +19,8 @@ import {
 } from '@opening-trainer/core';
 import initSqlJs from 'sql.js';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { db } from './data/db';
+import { DrillWriter } from './data/drill-writer';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
 import { buildView } from './data/repertoire-store';
@@ -114,6 +118,23 @@ describe('nextDueAt', () => {
     const at = nextDueAt(state, T0 + 11 * MIN, s)!;
     expect((at - OFFSET) % DAY).toBe(0);
     expect(at).toBeGreaterThan(T0);
+  });
+
+  it('finds the first local day the card is due on, however long the interval', () => {
+    // Good reviews each time the card falls due: the interval grows to months.
+    const log = [intro, graded(T0, 'good'), graded(T0 + 10 * MIN, 'good')];
+    for (let i = 0; i < 8; i++) {
+      const at = nextDueAt(stateAfter(log), log.at(-1)!.ts + MIN, s)!;
+      log.push(graded(at + HOUR, 'good'));
+    }
+    const state = stateAfter(log);
+    const from = log.at(-1)!.ts + MIN;
+    const at = nextDueAt(state, from, s)!;
+    // The first local day start, scanned one day at a time, at which the card is due.
+    let day = from - ((from - OFFSET) % DAY) + DAY;
+    while (!isDue(state, day, s)) day += DAY;
+    expect(at).toBe(day);
+    expect(at - from).toBeGreaterThan(60 * DAY);
   });
 });
 
@@ -337,8 +358,11 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     const session = new DrillSession(input(log), t);
     session.move('e2e4', ++t);
     session.move('d2d4', ++t);
+    expect(session.view.board.lastMove).toEqual(['d2', 'd4']);
     expect(session.answer(true, ++t)).toEqual([]);
     expect(session.view.board.fen).toBe(k(2));
+    // The board is back on the card: your missed move is no longer highlighted.
+    expect(session.view.board.lastMove).toBeUndefined();
     expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
     const writes = session.move('g1f3', ++t);
     expect(logs(writes).map((e) => [e.grade, e.flags])).toEqual([['hard', ['slip']]]);
@@ -385,6 +409,71 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
     expect(logs(session.move('g1f3', ++t)).map((e) => [e.cardKey, e.grade])).toEqual([[k(2), 'good']]);
     expect(session.view.status).toBe('finished');
+  });
+
+  it('puts the board back on the line, without a last move, after another accepted move', () => {
+    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['g1f3', 'b1c3'], source: 'edited' }]]);
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log, accepted), t);
+    session.move('e2e4', ++t);
+    // 2.Nc3 is accepted too: the line goes on from 2.Nf3, so the board is reset and 2…Nc6 plays.
+    expect(logs(session.move('b1c3', ++t)).map((e) => [e.move, e.grade])).toEqual([['b1c3', 'good']]);
+    expect(session.view.board).toMatchObject({ fen: k(4), lastMove: ['b8', 'c6'] });
+    expect(session.view.prompt).toMatchObject({ key: k(4) });
+  });
+
+  it('a failed save stops the session, and nothing more is written', async () => {
+    await db.reviewLog.clear();
+    await db.repertoire.clear();
+    let t = T0;
+    const session = new DrillSession(input(), t);
+    const errors: unknown[] = [];
+    const writer = new DrillWriter((error) => {
+      errors.push(error);
+      session.stop();
+    });
+    // The second log entry fails to save.
+    const add = db.reviewLog.add.bind(db.reviewLog);
+    let calls = 0;
+    const spy = vi
+      .spyOn(db.reviewLog, 'add')
+      .mockImplementation(((...args: Parameters<typeof add>) =>
+        ++calls === 2 ? Promise.reject(new Error('disk full')) : add(...args)) as typeof add);
+    try {
+      writer.push(session.move('e2e4', ++t));
+      writer.push(session.move('g1f3', ++t));
+      // Taken before the failure is known: queued, then skipped.
+      writer.push(session.move('f1c4', ++t));
+      await writer.idle();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(errors).toEqual([new Error('disk full')]);
+    expect(writer.failed).toBe(true);
+    expect(session.view.status).toBe('error');
+    // Only the first introduction is stored, with its accepted move: the second's accepted move
+    // is written after its log entry, so it was skipped too.
+    expect((await db.reviewLog.toArray()).map((e) => e.cardKey)).toEqual([k(0)]);
+    expect((await db.repertoire.toArray()).map((e) => e.key)).toEqual([k(0)]);
+    // No further moves are taken, and later writes are skipped.
+    expect(session.move('e2e4', ++t)).toEqual([]);
+    writer.push([{ kind: 'accepted', key: k(4), moves: ['f1c4'], ts: t }]);
+    await writer.idle();
+    expect(await db.repertoire.count()).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a stopped session takes no more moves, answers or continues', () => {
+    let t = T0;
+    const session = new DrillSession(input(), t);
+    session.stop();
+    expect(session.view.status).toBe('error');
+    expect(session.view.prompt).toBeUndefined();
+    expect(session.move('e2e4', ++t)).toEqual([]);
+    expect(session.answer(false, ++t)).toEqual([]);
+    expect(session.continue(++t)).toEqual([]);
+    expect(session.view.status).toBe('error');
   });
 
   it('counts due cards and new cards left today', () => {
