@@ -1,0 +1,202 @@
+import {
+  buildRepertoire,
+  ecoNameAt,
+  nameLabel,
+  splitLessons,
+  type AcceptedEntry,
+  type Card,
+  type Conflict,
+  type EcoGraph,
+  type Lesson,
+  type OpeningData,
+  type Pick,
+  type PositionKey,
+  type Repertoire,
+  type Side,
+} from '@opening-trainer/core';
+import { Chess, normalizeMove } from 'chessops/chess';
+import { parseFen } from 'chessops/fen';
+import { makeSan } from 'chessops/san';
+import { parseUci } from 'chessops/util';
+import { liveQuery } from 'dexie';
+import { useEffect, useMemo, useState } from 'react';
+import { db } from './db';
+import { repertoireSettings, withDefaults, type Settings } from './settings';
+
+/** Stores a pick; returns its id. */
+export async function addPick(p: Omit<Pick, 'id'>): Promise<number> {
+  return db.picks.add({ side: p.side, eco: p.eco, name: p.name, sans: [...p.sans] });
+}
+
+/** Sets the accepted moves (standard UCI) at one of your positions, replacing any earlier entry. */
+export async function setAccepted(
+  key: PositionKey,
+  moves: string[],
+  source: 'introduced' | 'edited',
+  ts: number,
+): Promise<void> {
+  await db.repertoire.put({ key, moves: [...moves], source, ts });
+}
+
+/** What the repertoire is built from: picks, accepted moves and settings, as stored. */
+export interface Stored {
+  picks: Pick[];
+  accepted: Map<PositionKey, AcceptedEntry>;
+  settings: Settings;
+}
+
+/** Reads picks, accepted moves and settings (the defaults where none are stored). */
+export async function readStored(): Promise<Stored> {
+  const [picks, entries, settings] = await Promise.all([
+    db.picks.toArray(),
+    db.repertoire.toArray(),
+    db.settings.get('settings'),
+  ]);
+  const accepted = new Map<PositionKey, AcceptedEntry>();
+  for (const { key, moves, source } of entries) accepted.set(key, { key, moves, source });
+  return { picks, accepted, settings: withDefaults(settings) };
+}
+
+/** The repertoire from what is stored, split into lessons. */
+export function buildView(
+  data: OpeningData,
+  eco: EcoGraph,
+  stored: Stored,
+): { rep: Repertoire; lessons: Lesson[] } {
+  const rep = buildRepertoire(data, eco, stored.picks, stored.accepted, repertoireSettings(stored.settings));
+  return { rep, lessons: splitLessons(rep, ecoNameAt(eco), stored.settings.lessonLength) };
+}
+
+export interface RepertoireView extends Stored {
+  data: OpeningData;
+  rep: Repertoire;
+  lessons: Lesson[];
+}
+
+/**
+ * The repertoire, rebuilt whenever picks, accepted moves or settings change (Dexie liveQuery).
+ * `undefined` until the stores are read; a failure to read them is thrown to the error boundary.
+ */
+export function useRepertoire(data: OpeningData, eco: EcoGraph): RepertoireView | undefined {
+  const [state, setState] = useState<{ stored?: Stored; error?: unknown }>({});
+  useEffect(() => {
+    const subscription = liveQuery(readStored).subscribe({
+      next: (stored) => setState({ stored }),
+      error: (error: unknown) => setState({ error }),
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+  const stored = state.stored;
+  const view = useMemo(() => stored && { ...stored, data, ...buildView(data, eco, stored) }, [stored, data, eco]);
+  if (state.error !== undefined) throw state.error;
+  return view;
+}
+
+/**
+ * How many cards and lessons a pick adds: its cards are the card keys in `preview` that are not in
+ * `current` (not counted by `pickId`), its lessons the lessons of `preview` holding any of them.
+ */
+export function candidateCounts(
+  current: Repertoire,
+  preview: Repertoire,
+  previewLessons: readonly Lesson[],
+): { cards: number; lessons: number } {
+  const added = new Set<PositionKey>();
+  for (const key of preview.cards.keys()) if (!current.cards.has(key)) added.add(key);
+  const lessons = previewLessons.filter((l) => l.cards.some((k) => added.has(k))).length;
+  return { cards: added.size, lessons };
+}
+
+export interface PickPreview {
+  cards: number;
+  lessons: number;
+  /** The candidate pick's conflicts. */
+  conflicts: Conflict[];
+  /** The repertoire with the candidate added. */
+  rep: Repertoire;
+  /** The picks with the candidate added (it has the next id, so every stored pick comes first). */
+  picks: Pick[];
+}
+
+/** The repertoire with a candidate pick added, and what the candidate adds to the current one. */
+export function previewPick(data: OpeningData, eco: EcoGraph, current: RepertoireView, candidate: Omit<Pick, 'id'>): PickPreview {
+  const id = current.picks.reduce((max, p) => Math.max(max, p.id), 0) + 1;
+  const picks = [...current.picks, { ...candidate, sans: [...candidate.sans], id }];
+  const { rep, lessons } = buildView(data, eco, { ...current, picks });
+  return {
+    ...candidateCounts(current.rep, rep, lessons),
+    conflicts: rep.conflicts.filter((c) => c.pickId === id),
+    rep,
+    picks,
+  };
+}
+
+/** True when a pick with the same side and moves is already stored. */
+export function hasPick(picks: readonly Pick[], candidate: Omit<Pick, 'id'>): boolean {
+  return picks.some((p) => p.side === candidate.side && p.sans.join(' ') === candidate.sans.join(' '));
+}
+
+/**
+ * A conflict as text: "You already play {san} here ({what})", where {san} is the card's move and
+ * {what} names the pick that set it, or says it is a learned move (or your choice, for an edited one).
+ */
+export function conflictText(c: Conflict, rep: Repertoire, picks: readonly Pick[]): string {
+  const card = rep.cards.get(c.key);
+  const san = card?.reason.san ?? '?';
+  let what: string;
+  if (c.kept === 'accepted') what = card?.reason.rule === 'edited' ? 'your choice' : 'learned move';
+  else {
+    const keptId = c.kept.pickId;
+    const pick = picks.find((p) => p.id === keptId);
+    what = pick ? nameLabel(pick.name) : 'an earlier pick';
+  }
+  return `You already play ${san} here (${what})`;
+}
+
+/** Moves from the start in move-number form, e.g. "1.e4 c5 2.Nf3"; the start position reads "Starting position". */
+export function movesText(moves: readonly { san: string }[]): string {
+  if (moves.length === 0) return 'Starting position';
+  return moves.map((m, ply) => (ply % 2 === 0 ? `${ply / 2 + 1}.${m.san}` : m.san)).join(' ');
+}
+
+/** "1 card", "46 cards". */
+export function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+/** "{cards} cards in {lessons} lessons". */
+export function cardsInLessons(cards: number, lessons: number): string {
+  return `${count(cards, 'card')} in ${count(lessons, 'lesson')}`;
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Repertoire order (as in core's session): the line's uci sequence, so a line comes before the lines it leads to. */
+function compareCards(a: Card, b: Card): number {
+  const ua = [...a.path.map((m) => m.uci), a.accepted[0]!];
+  const ub = [...b.path.map((m) => m.uci), b.accepted[0]!];
+  for (let i = 0; i < Math.min(ua.length, ub.length); i++) {
+    const c = compare(ua[i]!, ub[i]!);
+    if (c !== 0) return c;
+  }
+  return ua.length - ub.length;
+}
+
+/** One side's cards in repertoire order. */
+export function sideCards(rep: Repertoire, side: Side): Card[] {
+  return [...rep.cards.values()].filter((c) => c.side === side).sort(compareCards);
+}
+
+/** The SAN of each accepted move at the card's position (the uci when it does not replay). */
+export function acceptedSans(card: Card): string[] {
+  const setup = parseFen(card.key);
+  const pos = setup.isOk ? Chess.fromSetup(setup.value) : undefined;
+  return card.accepted.map((uci) => {
+    const move = parseUci(uci);
+    if (!pos?.isOk || !move) return uci;
+    const normal = normalizeMove(pos.value, move);
+    return pos.value.isLegal(normal) ? makeSan(pos.value, normal) : uci;
+  });
+}

@@ -1,0 +1,218 @@
+/// <reference types="node" />
+import 'fake-indexeddb/auto';
+import { readFileSync } from 'node:fs';
+import type { Card, Conflict, Lesson, OpeningData, Pick, PositionKey, Repertoire, Side } from '@opening-trainer/core';
+import initSqlJs from 'sql.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadBundle } from './bundle';
+import { db } from './db';
+import { loadEco, type EcoData } from './eco';
+import {
+  acceptedSans,
+  addPick,
+  buildView,
+  candidateCounts,
+  cardsInLessons,
+  conflictText,
+  hasPick,
+  movesText,
+  previewPick,
+  readStored,
+  setAccepted,
+  sideCards,
+  type RepertoireView,
+} from './repertoire-store';
+import { defaultSettings } from './settings';
+
+const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -' as PositionKey;
+const AFTER_E4 = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -' as PositionKey;
+const AFTER_D4 = 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq -' as PositionKey;
+
+function card(key: string, side: Side, path: { uci: string; san: string }[], uci: string, more: Partial<Card> = {}): Card {
+  return {
+    key: key as PositionKey,
+    side,
+    accepted: [uci],
+    reason: { uci, san: uci, games: 0, share: 0, rule: 'practical' },
+    reach: 1,
+    ply: path.length,
+    path,
+    name: '',
+    pickId: 1,
+    ...more,
+  };
+}
+
+function repertoire(cards: Card[], conflicts: Conflict[] = []): Repertoire {
+  const empty = { reach: new Map(), parents: new Map() };
+  return { cards: new Map(cards.map((c) => [c.key, c])), sides: { white: empty, black: empty }, conflicts };
+}
+
+function lesson(side: Side, keys: string[]): Lesson {
+  return { id: `${side}:${keys[0]}`, side, name: '', cards: keys as PositionKey[], reach: 1 };
+}
+
+describe('candidateCounts', () => {
+  it('counts the card keys not in the current repertoire and the lessons holding any of them', () => {
+    const current = repertoire([card('a', 'white', [], 'e2e4'), card('b', 'white', [], 'd2d4')]);
+    // 'b' is in both (its move changed: still not a new card); 'c' and 'd' are new.
+    const preview = repertoire([
+      card('a', 'white', [], 'e2e4'),
+      card('b', 'white', [], 'c2c4'),
+      card('c', 'white', [], 'g1f3'),
+      card('d', 'white', [], 'b1c3'),
+    ]);
+    const lessons = [lesson('white', ['a', 'c']), lesson('white', ['b']), lesson('white', ['d'])];
+    expect(candidateCounts(current, preview, lessons)).toEqual({ cards: 2, lessons: 2 });
+  });
+
+  it('counts nothing when the preview adds no card', () => {
+    const rep = repertoire([card('a', 'white', [], 'e2e4')]);
+    expect(candidateCounts(rep, rep, [lesson('white', ['a'])])).toEqual({ cards: 0, lessons: 0 });
+  });
+});
+
+describe('conflictText', () => {
+  const picks: Pick[] = [
+    { id: 1, side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] },
+    { id: 2, side: 'black', eco: 'C00', name: 'French Defense', sans: ['e4', 'e6'] },
+  ];
+  const kept = card(AFTER_E4, 'black', [{ uci: 'e2e4', san: 'e4' }], 'c7c5', {
+    reason: { uci: 'c7c5', san: 'c5', games: 10, share: 0.3, rule: 'pick', pickId: 1 },
+  });
+
+  it('names the earlier pick that sets the move', () => {
+    const c: Conflict = { pickId: 2, key: AFTER_E4, kept: { pickId: 1 } };
+    expect(conflictText(c, repertoire([kept]), picks)).toBe('You already play c5 here (Sicilian Defense)');
+  });
+
+  it('says when a learned move sets it', () => {
+    const learned = { ...kept, reason: { ...kept.reason, rule: 'introduced' as const } };
+    const c: Conflict = { pickId: 2, key: AFTER_E4, kept: 'accepted' };
+    expect(conflictText(c, repertoire([learned]), picks)).toBe('You already play c5 here (learned move)');
+  });
+
+  it('says when your own edited move sets it', () => {
+    const edited = { ...kept, reason: { ...kept.reason, rule: 'edited' as const } };
+    const c: Conflict = { pickId: 2, key: AFTER_E4, kept: 'accepted' };
+    expect(conflictText(c, repertoire([edited]), picks)).toBe('You already play c5 here (your choice)');
+  });
+});
+
+describe('text helpers', () => {
+  it('writes moves with move numbers, and the start as "Starting position"', () => {
+    expect(movesText([])).toBe('Starting position');
+    expect(movesText([{ san: 'e4' }, { san: 'c5' }, { san: 'Nf3' }])).toBe('1.e4 c5 2.Nf3');
+  });
+
+  it('writes the card and lesson counts with singular forms', () => {
+    expect(cardsInLessons(46, 24)).toBe('46 cards in 24 lessons');
+    expect(cardsInLessons(1, 1)).toBe('1 card in 1 lesson');
+    expect(cardsInLessons(0, 0)).toBe('0 cards in 0 lessons');
+  });
+
+  it('gives the SAN of each accepted move, castling written as the king move', () => {
+    const castle = card('r3k2r/8/8/8/8/8/8/R3K2R w KQkq -', 'white', [], 'e1g1', { accepted: ['e1g1', 'e1c1', 'a1a8'] });
+    expect(acceptedSans(castle)).toEqual(['O-O', 'O-O-O', 'Rxa8+']);
+  });
+
+  it('finds a stored pick with the same side and moves', () => {
+    const picks: Pick[] = [{ id: 1, side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] }];
+    expect(hasPick(picks, { side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] })).toBe(true);
+    expect(hasPick(picks, { side: 'white', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] })).toBe(false);
+  });
+});
+
+describe('sideCards', () => {
+  it('lists one side in repertoire order: a line before the lines it leads to', () => {
+    const e4 = { uci: 'e2e4', san: 'e4' };
+    const rep = repertoire([
+      card(AFTER_D4, 'black', [{ uci: 'd2d4', san: 'd4' }], 'g8f6'),
+      card('x', 'black', [e4, { uci: 'c7c5', san: 'c5' }, { uci: 'g1f3', san: 'Nf3' }], 'd7d6'),
+      card(AFTER_E4, 'black', [e4], 'c7c5'),
+      card(START, 'white', [], 'e2e4'),
+    ]);
+    expect(sideCards(rep, 'black').map((c) => c.key)).toEqual([AFTER_D4, AFTER_E4, 'x']);
+    expect(sideCards(rep, 'white').map((c) => c.key)).toEqual([START]);
+  });
+});
+
+describe('stores', () => {
+  beforeEach(async () => {
+    await Promise.all(db.tables.map((t) => t.clear()));
+  });
+
+  it('reads the default settings and no picks from empty stores', async () => {
+    expect(await readStored()).toEqual({ picks: [], accepted: new Map(), settings: defaultSettings });
+  });
+
+  it('keeps picks with increasing ids', async () => {
+    const first = await addPick({ side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] });
+    const second = await addPick({ side: 'white', eco: 'B00', name: "King's Pawn Game", sans: ['e4'] });
+    expect(second).toBeGreaterThan(first);
+    expect((await readStored()).picks).toEqual([
+      { id: first, side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] },
+      { id: second, side: 'white', eco: 'B00', name: "King's Pawn Game", sans: ['e4'] },
+    ]);
+  });
+
+  it('replaces the accepted moves at a position', async () => {
+    await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
+    await setAccepted(AFTER_E4, ['e7e6', 'c7c5'], 'edited', 2000);
+    expect((await readStored()).accepted).toEqual(new Map([[AFTER_E4, { key: AFTER_E4, moves: ['e7e6', 'c7c5'], source: 'edited' }]]));
+    expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ ts: 2000 });
+  });
+
+  it('reads stored settings over the defaults', async () => {
+    await db.settings.put({ ...defaultSettings, coverage: 200, id: 'settings' });
+    expect((await readStored()).settings).toEqual({ ...defaultSettings, coverage: 200 });
+  });
+});
+
+describe('previewPick on the committed bundle', () => {
+  const sicilian = { side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] } as const;
+  const french = { side: 'black', eco: 'C00', name: 'French Defense', sans: ['e4', 'e6'] } as const;
+  const kingsPawn = { side: 'white', eco: 'B00', name: "King's Pawn Game", sans: ['e4'] } as const;
+  let data: OpeningData;
+  let eco: EcoData;
+
+  const viewOf = (picks: Pick[]): RepertoireView => {
+    const stored = { picks, accepted: new Map(), settings: defaultSettings };
+    return { ...stored, data, ...buildView(data, eco.graph, stored) };
+  };
+
+  beforeAll(async () => {
+    const bytes = readFileSync(new URL('../../../../data/bundles/2025-09-800-rapid.sqlite.gz', import.meta.url));
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(bytes)));
+    data = await loadBundle('bundle.sqlite.gz', () => initSqlJs());
+    vi.unstubAllGlobals();
+    eco = loadEco();
+  });
+
+  it('counts 46 cards in 24 lessons for a Black Sicilian at the defaults', () => {
+    const preview = previewPick(data, eco.graph, viewOf([]), { ...sicilian, sans: [...sicilian.sans] });
+    expect(preview).toMatchObject({ cards: 46, lessons: 24, conflicts: [] });
+  });
+
+  it('counts only the cards a pick adds to the current repertoire', () => {
+    const current = viewOf([{ ...sicilian, sans: [...sicilian.sans], id: 1 }]);
+    expect(previewPick(data, eco.graph, current, { ...sicilian, sans: [...sicilian.sans] })).toMatchObject({
+      cards: 0,
+      lessons: 0,
+    });
+    // White cards never share a key with Black ones: the White pick's cards all count.
+    expect(previewPick(data, eco.graph, current, { ...kingsPawn, sans: [...kingsPawn.sans] })).toMatchObject({
+      cards: 65,
+      lessons: 34,
+      conflicts: [],
+    });
+  });
+
+  it('names the conflict of a pick whose move the earlier pick already sets', () => {
+    const current = viewOf([{ ...sicilian, sans: [...sicilian.sans], id: 1 }]);
+    const preview = previewPick(data, eco.graph, current, { ...french, sans: [...french.sans] });
+    expect(preview.cards).toBe(0);
+    expect(preview.conflicts).toEqual([{ pickId: 2, key: AFTER_E4, kept: { pickId: 1 } }]);
+    expect(conflictText(preview.conflicts[0]!, preview.rep, preview.picks)).toBe('You already play c5 here (Sicilian Defense)');
+  });
+});

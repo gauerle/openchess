@@ -503,11 +503,11 @@ export interface Explanation { title: string; url: string; historyUrl: string; e
 export const defaultSettings: Settings; // 100, 10, 10, 0.9, 12, 6, 60
 export async function addPick(p: Omit<Pick, 'id'>): Promise<number>;
 export async function setAccepted(key: PositionKey, moves: string[], source: 'introduced' | 'edited', ts: number): Promise<void>;
-export function useRepertoire(): { data: OpeningData; rep: Repertoire; lessons: Lesson[]; picks: Pick[] } | undefined; // rebuilt when picks, repertoire or settings change (Dexie liveQuery)
+export function useRepertoire(data: OpeningData, eco: EcoGraph): { data: OpeningData; rep: Repertoire; lessons: Lesson[]; picks: Pick[]; accepted: Map<PositionKey, AcceptedEntry>; settings: Settings } | undefined; // rebuilt when picks, repertoire or settings change (Dexie liveQuery); a read failure is thrown to the ErrorBoundary
 ```
 Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" (the candidate's cards = card keys in the preview that are not in the current repertoire, not counted by `pickId`) and any conflict of the candidate pick (`Conflict`: "You already play {san} here ({pick name})" with `kept.pickId`, or with the learned move when `kept` is `'accepted'`; `{san}` is the card's `reason.san`); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with `nameLabel(card.name)`, accepted SAN, `aboutOneIn(reach)` and `reasonText(card.reason, data.meta, picks)`.
 
-- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count Task 5A recorded at the defaults (49 cards in 25 lessons on the rebuilt bundle, evaluation fix e71c155; record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
+- [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count at the defaults: 46 cards in 24 lessons (rebuilt bundle with the Task 5C fixes, DIRECTIVES 1.6; checked by `repertoire-store.test.ts` and core's `lessons.test.ts`), each row with a reason ending "(from game data)"; reload: the pick is still there.
 - [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
 
 Notes from the Task 10 review: Openings now gets only `eco`; pass it `data` too for the preview. The Board's `orientation` follows the side toggle.

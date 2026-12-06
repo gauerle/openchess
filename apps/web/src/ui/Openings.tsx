@@ -1,19 +1,35 @@
-import { searchEco, type EcoLine } from '@opening-trainer/core';
+import { searchEco, type EcoLine, type OpeningData, type Side } from '@opening-trainer/core';
 import { useEffect, useMemo, useState } from 'react';
 import type { EcoData } from '../data/eco';
+import {
+  addPick,
+  cardsInLessons,
+  conflictText,
+  hasPick,
+  movesText,
+  previewPick,
+  useRepertoire,
+  type RepertoireView,
+} from '../data/repertoire-store';
 import { Board } from './Board';
+import { errorMessage } from './error-message';
 import { lineFrames } from './line';
+import { SideToggle } from './SideToggle';
 
 const RESULT_LIMIT = 50;
 const PLAY_STEP_MS = 500;
 
 interface OpeningsProps {
+  data: OpeningData;
   eco: EcoData;
+  go: (route: string) => void;
 }
 
-export function Openings({ eco }: OpeningsProps) {
+export function Openings({ data, eco, go }: OpeningsProps) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<EcoLine>();
+  const [side, setSide] = useState<Side>('white');
+  const view = useRepertoire(data, eco.graph);
   const matches = useMemo(() => searchEco(eco.lines, query), [eco.lines, query]);
   const results = matches.slice(0, RESULT_LIMIT);
 
@@ -56,7 +72,17 @@ export function Openings({ eco }: OpeningsProps) {
             ))}
           </ul>
         </div>
-        {selected && <LineView key={`${selected.source.file}:${selected.source.line}`} eco={eco} line={selected} />}
+        {selected && (
+          <div className="space-y-4">
+            <SideToggle label="Play as" side={side} onChange={setSide} />
+            <LineView key={`${selected.source.file}:${selected.source.line}`} eco={eco} line={selected} side={side} />
+            {view ? (
+              <PickPanel data={data} eco={eco} view={view} line={selected} side={side} go={go} />
+            ) : (
+              <p className="text-sm text-stone-600">Loading your repertoire…</p>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -65,6 +91,7 @@ export function Openings({ eco }: OpeningsProps) {
 interface LineViewProps {
   eco: EcoData;
   line: EcoLine;
+  side: Side;
 }
 
 /** True when the user asks for less motion: the line is then shown at its final position, not played. */
@@ -76,7 +103,7 @@ function reducedMotion(): boolean {
  * The selected line on a board: it plays through once (or opens at its final position when the
  * user asks for reduced motion), then each move can be stepped to.
  */
-function LineView({ eco, line }: LineViewProps) {
+function LineView({ eco, line, side }: LineViewProps) {
   const frames = useMemo(() => lineFrames(eco.graph, line.sans), [eco.graph, line.sans]);
   const last = frames.length - 1;
   const [playing, setPlaying] = useState(() => !reducedMotion());
@@ -104,7 +131,7 @@ function LineView({ eco, line }: LineViewProps) {
         <span className="mr-2 font-mono text-stone-500">{line.eco}</span>
         {line.name}
       </h2>
-      <Board fen={frame.fen} lastMove={frame.lastMove} />
+      <Board fen={frame.fen} orientation={side} lastMove={frame.lastMove} />
       <div className="flex gap-2">
         <button type="button" onClick={() => goTo(0)} className="rounded border px-3 py-1" aria-label="Start">
           {'⏮\uFE0E'}
@@ -133,6 +160,89 @@ function LineView({ eco, line }: LineViewProps) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+interface PickPanelProps {
+  data: OpeningData;
+  eco: EcoData;
+  view: RepertoireView;
+  line: EcoLine;
+  side: Side;
+  go: (route: string) => void;
+}
+
+const SIDE_NAME: Record<Side, string> = { white: 'White', black: 'Black' };
+
+/**
+ * What picking the line adds to the repertoire as `side`: its cards and lessons, the positions
+ * where an earlier pick or a learned move already sets your move, and the button that adds it.
+ */
+function PickPanel({ data, eco, view, line, side, go }: PickPanelProps) {
+  const candidate = useMemo(() => ({ side, eco: line.eco, name: line.name, sans: line.sans }), [side, line]);
+  const exists = hasPick(view.picks, candidate);
+  const preview = useMemo(
+    () => (exists ? undefined : previewPick(data, eco.graph, view, candidate)),
+    [exists, data, eco.graph, view, candidate],
+  );
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string>();
+
+  if (!preview) {
+    return (
+      <p className="text-sm text-stone-700">
+        Already in your repertoire as {SIDE_NAME[side]}.{' '}
+        <a href="#/repertoire" className="text-amber-800 underline">
+          See your repertoire
+        </a>
+      </p>
+    );
+  }
+
+  const add = () => {
+    setAdding(true);
+    setError(undefined);
+    addPick(candidate).then(
+      () => go('/repertoire'),
+      (e: unknown) => {
+        setAdding(false);
+        setError(errorMessage(e));
+      },
+    );
+  };
+
+  return (
+    <div className="space-y-3 rounded border border-stone-200 p-3">
+      <p>
+        As {SIDE_NAME[side]}: {cardsInLessons(preview.cards, preview.lessons)}
+      </p>
+      {preview.conflicts.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {preview.conflicts.map((c) => {
+            const card = preview.rep.cards.get(c.key);
+            return (
+              <li key={c.key}>
+                <span className="mr-2 font-mono text-stone-500">{card ? movesText(card.path) : ''}</span>
+                {conflictText(c, preview.rep, preview.picks)}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <button
+        type="button"
+        onClick={add}
+        disabled={adding}
+        className="rounded bg-amber-700 px-4 py-2 text-white hover:bg-amber-800 disabled:opacity-60"
+      >
+        Add to my repertoire
+      </button>
+      {error && (
+        <p role="alert" className="text-sm text-red-700">
+          Could not add the pick: {error}
+        </p>
+      )}
     </div>
   );
 }

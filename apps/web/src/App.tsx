@@ -9,6 +9,7 @@ import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ErrorMessage } from './ui/ErrorMessage';
 import { Home } from './ui/Home';
 import { Openings } from './ui/Openings';
+import { Repertoire } from './ui/Repertoire';
 
 type AppData =
   | { status: 'loading' }
@@ -18,10 +19,11 @@ type AppData =
 const NAV = [
   { route: '/', label: 'Home' },
   { route: '/openings', label: 'Openings' },
+  { route: '/repertoire', label: 'Repertoire' },
 ];
 
 export function App() {
-  const [route] = useHashRoute();
+  const [route, go] = useHashRoute();
   const [app, setApp] = useState<AppData>({ status: 'loading' });
 
   useEffect(() => {
@@ -53,7 +55,14 @@ export function App() {
         <main>
           {app.status === 'loading' && <p>Loading the opening data…</p>}
           {app.status === 'error' && <ErrorMessage title="Could not load the opening data." message={app.message} />}
-          {app.status === 'ready' && (route === '/openings' ? <Openings eco={app.eco} /> : <Home data={app.data} />)}
+          {app.status === 'ready' &&
+            (route === '/openings' ? (
+              <Openings data={app.data} eco={app.eco} go={go} />
+            ) : route === '/repertoire' ? (
+              <Repertoire data={app.data} eco={app.eco} />
+            ) : (
+              <Home data={app.data} />
+            ))}
         </main>
       </ErrorBoundary>
     </div>
