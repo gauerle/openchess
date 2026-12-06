@@ -61,7 +61,7 @@ packages/core/src/
   lessons.ts          splitLessons()
   builder.ts          positionView() for the line builder
   reasons.ts          aboutOneIn(), formatEval(), reasonText(), gameDataLine()
-  scheduler.ts        LogEntry, applyEntry(), replay(), isDue(), recall()
+  scheduler.ts        LogEntry, applyEntry(), appendEntry(), replay(), isDue(), recall()
   grading.ts          gradeCorrect(), isSound()
   runner.ts           item runner (pure reducer)
   session.ts          buildSession(), learningItems()
@@ -363,12 +363,13 @@ export type Grade = 'again' | 'hard' | 'good';
 export interface LogEntry { v: 1; ts: number; cardKey: PositionKey; move: string; grade: Grade | null; assisted: boolean; flags: string[]; source: 'drill' }
 export interface CardState { key: PositionKey; introducedAt: number; fsrs?: import('ts-fsrs').Card }
 export interface SchedulerSettings { retention: number; dayStartOffset: number } // ms after UTC midnight at which your local day starts: ((4·60 + new Date().getTimezoneOffset()) mod 1440) minutes, e.g. 7 h at UTC−3 (DIRECTIVES 1.7)
-export function applyEntry(states: ReadonlyMap<PositionKey, CardState>, e: LogEntry, s: SchedulerSettings): Map<PositionKey, CardState>;
+export function applyEntry(states: ReadonlyMap<PositionKey, CardState>, e: LogEntry, s: SchedulerSettings): Map<PositionKey, CardState>; // in-order use only: RangeError for a graded entry older than its card's last review
+export function appendEntry(states: ReadonlyMap<PositionKey, CardState>, log: readonly LogEntry[], e: LogEntry, s: SchedulerSettings): Map<PositionKey, CardState>; // states = replay(log); returns exactly replay([...log, e])
 export function replay(log: readonly LogEntry[], s: SchedulerSettings): Map<PositionKey, CardState>;
 export function isDue(state: CardState, now: number, s: SchedulerSettings): boolean;
 export function recall(state: CardState, now: number): number | undefined; // undefined before the first grade
 ```
-`grade: null` with flag `introduced` creates the state (no FSRS card yet; due at once). The first graded entry starts from `createEmptyCard(introducedAt)`. Due: no FSRS card → due; Learning/Relearning → `now ≥ due`; Review → recall at the end of the local day holding `now` < `retention` (due today, DIRECTIVES 1.7). Every time given to ts-fsrs is shifted by −`dayStartOffset`, so its UTC days are your local days from 04:00. `recall` uses fractional elapsed days (FSRS-6 forgetting curve, the card's stability), not the library's whole-day `retrievability`. `replay` applies entries in stable `ts` order. The legacy synchronous ts-fsrs API (FSRS-6) is kept for Phase 2 (deprecated, kept by the library for compatibility; FSRS-7 would be a scheduling change needing the simulator). Assisted entries with a grade never occur (runner guarantees); `replay` ignores `assisted: true` entries other than introductions.
+`grade: null` with flag `introduced` creates the state (no FSRS card yet; due at once). The first graded entry starts from `createEmptyCard(introducedAt)`. Due: no FSRS card → due; Learning/Relearning → `now ≥ due`; Review → recall at the end of the local day holding `now` < `retention` (due today, DIRECTIVES 1.7). Every time given to ts-fsrs is shifted by −`dayStartOffset`, so its UTC days are your local days from 04:00. `recall` uses fractional elapsed days (FSRS-6 forgetting curve, the card's stability), not the library's whole-day `retrievability`. `replay` applies entries in stable `ts` order. `applyEntry` is for entries in time order: a graded entry older than its card's last review throws a `RangeError` ("entry older than the card's last review; use appendEntry or replay"). `appendEntry(states, log, e)` (with `states = replay(log)`) always returns `replay([...log, e])`: `applyEntry` when `e.ts` is at or after every ts in `log` (an equal ts goes last, as in the stable sort), otherwise a full replay, so entries written out of order never break or reorder the schedule (DIRECTIVES 1.7). The legacy synchronous ts-fsrs API (FSRS-6) is kept for Phase 2 (deprecated, kept by the library for compatibility; FSRS-7 would be a scheduling change needing the simulator). Assisted entries with a grade never occur (runner guarantees); `replay` ignores `assisted: true` entries other than introductions.
 
 - [ ] **Step 1: Failing tests**
 ```ts
@@ -377,7 +378,7 @@ test('good on a new card waits for the 10-minute step', ...); // intro t0, good 
 test('again on a review card relearns in 10 minutes', ...);
 test('higher retention gives a shorter review interval', ...); // same log, 0.9 vs 0.95
 ```
-Property (fast-check): random logs over 3 keys with increasing `ts` → `replay(log)` deep-equals `log.reduce(applyEntry)`, and `replay(prefix)` then applying the rest equals `replay(log)` for every split point.
+Property (fast-check): random logs over 3 keys with increasing `ts` → `replay(log)` deep-equals `log.reduce(applyEntry)`, and `replay(prefix)` then applying the rest equals `replay(log)` for every split point. For random logs (unsorted included) and a random new entry, `appendEntry(replay(log), log, e)` deep-equals `replay([...log, e])` and never throws.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
 - [ ] **Step 5: Commit** `feat(core): FSRS card state rebuilt from the review log`
 
@@ -501,7 +502,7 @@ Openings: side toggle; preview builds the repertoire with the candidate pick add
 
 **Files:** Create `src/ui/Drill.tsx`, `src/ui/Summary.tsx`, `src/clock.ts`, `apps/web/playwright.config.ts`, `apps/web/e2e/drill.spec.ts`; modify `src/ui/Home.tsx`, `package.json` (dev: `@playwright/test@1.65.2`; script `e2e`).
 
-**Interfaces — Consumes:** `buildSession`, `learningItems`, `startItem`, `playMove`, `answerSlip`, `replay`, `applyEntry`, `setAccepted`. **Produces:** `now(): number` and `localDayStart(now: number): number` in `clock.ts` (the only place the web app reads the time).
+**Interfaces — Consumes:** `buildSession`, `learningItems`, `startItem`, `playMove`, `answerSlip`, `replay`, `appendEntry` (for writing each new log entry: states stay equal to a full replay even when an entry is out of order), `setAccepted`. **Produces:** `now(): number` and `localDayStart(now: number): number` in `clock.ts` (the only place the web app reads the time). `localDayStart` uses the same `dayStartOffset` as `SchedulerSettings`, so the local day starts at 04:00 (DIRECTIVES 1.7). Wherever `SchedulerSettings` or `SessionSettings` is built, `dayStartOffset` is `((4·60 + new Date().getTimezoneOffset()) mod 1440)` minutes (a non-negative mod, in ms), computed in the app, never in core.
 
 Drill: on a move that is not accepted, computes `orderResult` (soundness from the bundle evaluations here; Task 13 adds cloud and Stockfish) and passes it to `playMove`; an `order` effect shows one line per reply: "After {san} ({share}% at your level) you are back in your line" or "… the game leaves your line", plus the engine evaluation of both orders, all ending "(from game data)". Builds the session on entry; runs items through the runner; writes every `log` effect to `reviewLog` and every introduction's accepted moves with `setAccepted(key, accepted, 'introduced')`; board input through chessground (legal moves from chessops); `reveal` shows the accepted move (soft-fail wording comes in Task 13: here "Your move here is X"); reason panel for `new` steps (`aboutOneIn`, `nameLabel(lesson.name)`, `reasonText(card.reason, data.meta, picks)`); progress "N left". When a lesson ends where its line stops, the drill says why ("Line ends: advantage …" with the `practicalEstimate` numbers: "about {expected}% at your level", and "{points} of {games} games" when there are games, or "No reply above your goal") and names the next lesson in order. At the end: `learningItems` for cards due now; then Summary (reviewed, learned, failed, and "Next card due in N min" from the states). Home: due count and new cards left today.
 
@@ -582,7 +583,7 @@ export function parseBackup(text: string): Result<Backup, string>; // rejects ot
 export async function exportAll(): Promise<Blob>;
 export async function importAll(b: Backup): Promise<void>;          // one Dexie transaction: clear and fill reviewLog, picks, repertoire, settings
 ```
-PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97), repertoire depth (1–15), lesson length (1–12), advantage stop (55–90%). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
+`dayStartOffset` is not a user setting: wherever `SchedulerSettings` or `SessionSettings` is built from `Settings`, it comes from `((4·60 + new Date().getTimezoneOffset()) mod 1440)` minutes, computed in the app (`clock.ts`), never in core (DIRECTIVES 1.7). PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97), repertoire depth (1–15), lesson length (1–12), advantage stop (55–90%). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
 
 - [ ] **Step 1: Failing tests:** `parseBackup` round-trips an export; rejects `{"format":"other"}`, `v: 2`, `"not json"`, a log entry without `cardKey` — and (Review Focus 3) a failed import leaves the tables as they were (unit test with `fake-indexeddb`).
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.

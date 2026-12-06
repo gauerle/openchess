@@ -44,6 +44,7 @@ export {
 export { DEFAULT_LESSON_LENGTH, MAX_LESSON_LENGTH, splitLessons, type Lesson } from './lessons';
 export { aboutOneIn, bandLabel, formatEval, gameDataLine, nameLabel, reasonText } from './reasons';
 export {
+  appendEntry,
   applyEntry,
   isDue,
   recall,

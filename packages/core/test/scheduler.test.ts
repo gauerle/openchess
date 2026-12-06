@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { State } from 'ts-fsrs';
 import { Chess } from 'chessops/chess';
 import {
+  appendEntry,
   applyEntry,
   isDue,
   positionKey,
@@ -223,5 +224,24 @@ describe('scheduler', () => {
     const copy = structuredClone(log);
     replay(log, settings);
     expect(log).toEqual(copy);
+  });
+
+  test('applyEntry rejects an entry older than the card\'s last review with a RangeError', () => {
+    const states = replay([intro(t0), graded(t0, 'good'), graded(t0 + 10 * MINUTE, 'good')], settings);
+    const message = "entry older than the card's last review; use appendEntry or replay";
+    // A day older (ts-fsrs would throw its own error) and a minute older (ts-fsrs would accept it).
+    expect(() => applyEntry(states, graded(t0 - 24 * 60 * MINUTE, 'again'), settings)).toThrow(new RangeError(message));
+    expect(() => applyEntry(states, graded(t0 + 9 * MINUTE, 'again'), settings)).toThrow(new RangeError(message));
+    // Same moment as the last review, and entries that do not touch FSRS, are fine.
+    expect(() => applyEntry(states, graded(t0 + 10 * MINUTE, 'good'), settings)).not.toThrow();
+    expect(() => applyEntry(states, intro(t0 - MINUTE), settings)).not.toThrow();
+  });
+
+  test('appendEntry places an entry older than the last review in time order', () => {
+    const log = [intro(t0), graded(t0, 'good'), graded(t0 + 10 * MINUTE, 'good')];
+    const old = graded(t0 - 24 * 60 * MINUTE, 'again');
+    expect(appendEntry(replay(log, settings), log, old, settings)).toEqual(replay([...log, old], settings));
+    const next = graded(t0 + 3 * 24 * 60 * MINUTE, 'good');
+    expect(appendEntry(replay(log, settings), log, next, settings)).toEqual(replay([...log, next], settings));
   });
 });

@@ -96,6 +96,10 @@ function step(states: Map<PositionKey, CardState>, e: LogEntry, s: SchedulerSett
     return;
   }
   if (e.assisted) return;
+  const lastReview = current?.fsrs?.last_review?.getTime();
+  if (lastReview !== undefined && e.ts < lastReview) {
+    throw new RangeError("entry older than the card's last review; use appendEntry or replay");
+  }
   const state = current ?? { key: e.cardKey, introducedAt: e.ts };
   const off = s.dayStartOffset;
   const card = state.fsrs ? shiftCard(state.fsrs, off, -1) : createEmptyCard(toLocal(state.introducedAt, off));
@@ -103,7 +107,12 @@ function step(states: Map<PositionKey, CardState>, e: LogEntry, s: SchedulerSett
   states.set(e.cardKey, { ...state, fsrs: shiftCard(next, off, 1) });
 }
 
-/** The states after one more log entry. Leaves `states` unchanged. */
+/**
+ * The states after one more log entry, for entries in time order: `e.ts` must not be earlier
+ * than any entry already applied. Throws a `RangeError` for a graded entry older than its card's
+ * last review; use `appendEntry` (or `replay`) when entries may arrive out of order. Leaves
+ * `states` unchanged.
+ */
 export function applyEntry(
   states: ReadonlyMap<PositionKey, CardState>,
   e: LogEntry,
@@ -125,6 +134,22 @@ export function replay(log: readonly LogEntry[], s: SchedulerSettings): Map<Posi
   const states = new Map<PositionKey, CardState>();
   for (const e of [...log].sort((a, b) => a.ts - b.ts)) step(states, e, s);
   return states;
+}
+
+/**
+ * The states after appending `e` to `log`, always equal to `replay([...log, e], s)`
+ * (DIRECTIVES 1.7 §5.2). `states` must be `replay(log, s)`. An entry at or after every entry in
+ * `log` is applied directly (an equal ts goes last, as in the stable sort); an earlier one makes
+ * a full replay. Leaves `states` and `log` unchanged.
+ */
+export function appendEntry(
+  states: ReadonlyMap<PositionKey, CardState>,
+  log: readonly LogEntry[],
+  e: LogEntry,
+  s: SchedulerSettings,
+): Map<PositionKey, CardState> {
+  if (log.every((x) => x.ts <= e.ts)) return applyEntry(states, e, s);
+  return replay([...log, e], s);
 }
 
 /** The start of the next local day after `now` (the end of the local day holding `now`). */

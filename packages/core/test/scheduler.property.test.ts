@@ -4,6 +4,7 @@ import { State } from 'ts-fsrs';
 import { Chess } from 'chessops/chess';
 import { parseFen } from 'chessops/fen';
 import {
+  appendEntry,
   applyEntry,
   positionKey,
   replay,
@@ -134,6 +135,28 @@ describe('scheduler properties', () => {
           expect(replay(shuffled, s)).toEqual(replay(log, s));
         },
       ),
+    );
+  });
+
+  it('appendEntry equals replaying the log with the new entry, wherever its ts falls, and never throws', () => {
+    fc.assert(
+      fc.property(unsortedLog, entryArb(anyGap), settingsArb, (log, extra, s) => {
+        const ts = (log.at(-1)?.ts ?? t0) + extra.gap;
+        const e: LogEntry = { v: 1, ts, cardKey: extra.key, move: 'e2e4', grade: extra.grade, assisted: extra.assisted, flags: extra.flags, source: 'drill' };
+        const copy = structuredClone(log);
+        expect(appendEntry(replay(log, s), log, e, s)).toEqual(replay([...log, e], s));
+        expect(log).toEqual(copy);
+      }),
+    );
+  });
+
+  it('appendEntry with an entry at the same ts as the latest one puts it last', () => {
+    fc.assert(
+      fc.property(sortedLog, entryArb(fc.constant(0)), settingsArb, (log, extra, s) => {
+        const ts = log.at(-1)?.ts ?? t0;
+        const e: LogEntry = { v: 1, ts, cardKey: extra.key, move: 'e2e4', grade: extra.grade, assisted: extra.assisted, flags: extra.flags, source: 'drill' };
+        expect(appendEntry(replay(log, s), log, e, s)).toEqual(replay([...log, e], s));
+      }),
     );
   });
 
