@@ -72,4 +72,4 @@ export {
   type RunnerState,
   type StepMode,
 } from './runner';
-export { buildSession, learningItems, newCardsLeft, type SessionSettings } from './session';
+export { buildSession, compareCards, learningItems, newCardsLeft, type SessionSettings } from './session';

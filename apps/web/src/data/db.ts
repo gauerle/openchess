@@ -34,3 +34,12 @@ db.version(1).stores({
   explanations: 'title',
   settings: 'id',
 });
+
+/**
+ * Appends one entry to the review log; returns its id. The log is append-only (DIRECTIVES.md §10):
+ * this is the only write path to `reviewLog`, besides Task 16's `importAll`, which replaces the log
+ * from a backup file.
+ */
+export async function appendLog(entry: LogEntry): Promise<number> {
+  return db.reviewLog.add({ ...entry, flags: [...entry.flags] });
+}

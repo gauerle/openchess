@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import bundleUrl from '../../../data/bundles/2025-09-800-rapid.sqlite.gz?url';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
-import { useHashRoute } from './routes';
+import { sideFromQuery, useHashRoute } from './routes';
 import { errorMessage } from './ui/error-message';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ErrorMessage } from './ui/ErrorMessage';
@@ -23,7 +23,7 @@ const NAV = [
 ];
 
 export function App() {
-  const [route, go] = useHashRoute();
+  const [route, go, query] = useHashRoute();
   const [app, setApp] = useState<AppData>({ status: 'loading' });
 
   useEffect(() => {
@@ -51,7 +51,7 @@ export function App() {
           </a>
         ))}
       </nav>
-      <ErrorBoundary>
+      <ErrorBoundary key={route}>
         <main>
           {app.status === 'loading' && <p>Loading the opening data…</p>}
           {app.status === 'error' && <ErrorMessage title="Could not load the opening data." message={app.message} />}
@@ -59,7 +59,7 @@ export function App() {
             (route === '/openings' ? (
               <Openings data={app.data} eco={app.eco} go={go} />
             ) : route === '/repertoire' ? (
-              <Repertoire data={app.data} eco={app.eco} />
+              <Repertoire data={app.data} eco={app.eco} side={sideFromQuery(query)} go={go} />
             ) : (
               <Home data={app.data} />
             ))}

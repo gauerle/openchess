@@ -204,7 +204,7 @@ function PickPanel({ data, eco, view, line, side, go }: PickPanelProps) {
     setAdding(true);
     setError(undefined);
     addPick(candidate).then(
-      () => go('/repertoire'),
+      () => go(`/repertoire?side=${side}`),
       (e: unknown) => {
         setAdding(false);
         setError(errorMessage(e));
@@ -214,7 +214,7 @@ function PickPanel({ data, eco, view, line, side, go }: PickPanelProps) {
 
   return (
     <div className="space-y-3 rounded border border-stone-200 p-3">
-      <p>
+      <p aria-live="polite">
         As {SIDE_NAME[side]}: {cardsInLessons(preview.cards, preview.lessons)}
       </p>
       {preview.conflicts.length > 0 && (
@@ -236,7 +236,7 @@ function PickPanel({ data, eco, view, line, side, go }: PickPanelProps) {
         disabled={adding}
         className="rounded bg-amber-700 px-4 py-2 text-white hover:bg-amber-800 disabled:opacity-60"
       >
-        Add to my repertoire
+        {preview.cards === 0 ? 'Add to my repertoire (adds no cards)' : 'Add to my repertoire'}
       </button>
       {error && (
         <p role="alert" className="text-sm text-red-700">

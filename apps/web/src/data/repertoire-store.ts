@@ -1,5 +1,6 @@
 import {
   buildRepertoire,
+  compareCards,
   ecoNameAt,
   nameLabel,
   splitLessons,
@@ -74,18 +75,36 @@ export interface RepertoireView extends Stored {
 }
 
 /**
- * The repertoire, rebuilt whenever picks, accepted moves or settings change (Dexie liveQuery).
- * `undefined` until the stores are read; a failure to read them is thrown to the error boundary.
+ * Calls `next` with what is stored, and again whenever picks, accepted moves or settings change
+ * (Dexie liveQuery); calls `error` when they cannot be read. liveQuery drops a database that fails
+ * to open (DatabaseClosedError), so the open is watched too. Returns a function that stops watching.
+ */
+export function watchStored(next: (stored: Stored) => void, error: (error: unknown) => void): () => void {
+  let stopped = false;
+  const subscription = liveQuery(readStored).subscribe({ next, error });
+  db.open().catch((e: unknown) => {
+    if (!stopped) error(e);
+  });
+  return () => {
+    stopped = true;
+    subscription.unsubscribe();
+  };
+}
+
+/**
+ * The repertoire, rebuilt whenever picks, accepted moves or settings change. `undefined` until the
+ * stores are read; a failure to open or read them is thrown to the error boundary.
  */
 export function useRepertoire(data: OpeningData, eco: EcoGraph): RepertoireView | undefined {
   const [state, setState] = useState<{ stored?: Stored; error?: unknown }>({});
-  useEffect(() => {
-    const subscription = liveQuery(readStored).subscribe({
-      next: (stored) => setState({ stored }),
-      error: (error: unknown) => setState({ error }),
-    });
-    return () => subscription.unsubscribe();
-  }, []);
+  useEffect(
+    () =>
+      watchStored(
+        (stored) => setState({ stored }),
+        (error) => setState({ error }),
+      ),
+    [],
+  );
   const stored = state.stored;
   const view = useMemo(() => stored && { ...stored, data, ...buildView(data, eco, stored) }, [stored, data, eco]);
   if (state.error !== undefined) throw state.error;
@@ -167,21 +186,6 @@ export function count(n: number, noun: string): string {
 /** "{cards} cards in {lessons} lessons". */
 export function cardsInLessons(cards: number, lessons: number): string {
   return `${count(cards, 'card')} in ${count(lessons, 'lesson')}`;
-}
-
-function compare(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/** Repertoire order (as in core's session): the line's uci sequence, so a line comes before the lines it leads to. */
-function compareCards(a: Card, b: Card): number {
-  const ua = [...a.path.map((m) => m.uci), a.accepted[0]!];
-  const ub = [...b.path.map((m) => m.uci), b.accepted[0]!];
-  for (let i = 0; i < Math.min(ua.length, ub.length); i++) {
-    const c = compare(ua[i]!, ub[i]!);
-    if (c !== 0) return c;
-  }
-  return ua.length - ub.length;
 }
 
 /** One side's cards in repertoire order. */

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
   buildRepertoire,
   buildSession,
+  compareCards,
   isDue,
   learningItems,
   newCardsLeft,
@@ -9,6 +10,7 @@ import {
   replay,
   splitLessons,
   type AcceptedEntry,
+  type Card,
   type EcoGraph,
   type Item,
   type Lesson,
@@ -408,5 +410,44 @@ describe('learningItems', () => {
       [[l(0), 'auto'], [l(2), 'due']],
       [[l(0), 'auto'], [l(2), 'auto'], [l(4), 'auto'], [l(6), 'auto'], [l(8), 'due']],
     ]);
+  });
+});
+
+describe('compareCards', () => {
+  const card = (side: Card['side'], path: string[], uci: string): Card => ({
+    key: `${side}:${[...path, uci].join(' ')}` as PositionKey,
+    side,
+    accepted: [uci],
+    reason: { uci, san: uci, games: 0, share: 0, rule: 'practical' },
+    reach: 1,
+    ply: path.length,
+    path: path.map((u) => ({ uci: u, san: u })),
+    name: '',
+    pickId: 1,
+  });
+
+  test('puts White first, then orders by the line, a line before the lines it leads to', () => {
+    const cards = [
+      card('black', ['e2e4'], 'c7c5'),
+      card('white', ['e2e4', 'c7c5'], 'g1f3'),
+      card('black', ['d2d4'], 'g8f6'),
+      card('white', [], 'e2e4'),
+      card('black', ['e2e4', 'c7c5', 'g1f3'], 'd7d6'),
+    ];
+    expect([...cards].sort(compareCards).map((c) => c.key)).toEqual([
+      'white:e2e4',
+      'white:e2e4 c7c5 g1f3',
+      'black:d2d4 g8f6',
+      'black:e2e4 c7c5',
+      'black:e2e4 c7c5 g1f3 d7d6',
+    ]);
+  });
+
+  test('orders by the first accepted move after the path', () => {
+    const a = card('white', [], 'd2d4');
+    const b = card('white', [], 'e2e4');
+    expect(compareCards(a, b)).toBeLessThan(0);
+    expect(compareCards(b, a)).toBeGreaterThan(0);
+    expect(compareCards(a, a)).toBe(0);
   });
 });

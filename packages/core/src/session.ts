@@ -29,6 +29,12 @@ function compareLines(a: { side: string; ucis: readonly string[] }, b: { side: s
 }
 
 const cardLine = (card: Card) => ({ side: card.side, ucis: [...card.path.map((m) => m.uci), card.accepted[0]!] });
+
+/** Repertoire order of cards: White first, then the line from the start through the card's first accepted move. */
+export function compareCards(a: Card, b: Card): number {
+  return compareLines(cardLine(a), cardLine(b));
+}
+
 const itemLine = (item: Item) => ({ side: item.side, ucis: item.steps.map((st) => st.uci) });
 
 const START = positionKey(Chess.default());
@@ -75,12 +81,12 @@ function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState
       const state = states.get(c.key);
       return state !== undefined && isDue(state, now, s);
     })
-    .sort((a, b) => b.reach - a.reach || compareLines(cardLine(a), cardLine(b)))
+    .sort((a, b) => b.reach - a.reach || compareCards(a, b))
     .slice(0, s.sessionSize);
   const dueKeys = new Set(due.map((c) => c.key));
   const covered = new Set<PositionKey>();
   const items: Item[] = [];
-  for (const card of [...due].sort((a, b) => b.path.length - a.path.length || compareLines(cardLine(a), cardLine(b)))) {
+  for (const card of [...due].sort((a, b) => b.path.length - a.path.length || compareCards(a, b))) {
     if (covered.has(card.key)) continue;
     const keys = lineSteps(rep, card, () => 'auto').filter((st) => st.mine).map((st) => st.key);
     const first = keys.findIndex((k) => dueKeys.has(k) && !covered.has(k));
@@ -233,6 +239,6 @@ export function learningItems(
         isDue(state, now, s)
       );
     })
-    .sort((a, b) => compareLines(cardLine(a), cardLine(b)))
+    .sort(compareCards)
     .map((card) => ({ kind: 'learning', side: card.side, steps: lineSteps(rep, card, (c) => (c.key === card.key ? 'due' : 'auto')) }));
 }

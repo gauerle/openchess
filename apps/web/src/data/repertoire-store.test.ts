@@ -1,11 +1,10 @@
-/// <reference types="node" />
 import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import type { Card, Conflict, Lesson, OpeningData, Pick, PositionKey, Repertoire, Side } from '@opening-trainer/core';
 import initSqlJs from 'sql.js';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadBundle } from './bundle';
-import { db } from './db';
+import { appendLog, db } from './db';
 import { loadEco, type EcoData } from './eco';
 import {
   acceptedSans,
@@ -20,6 +19,7 @@ import {
   readStored,
   setAccepted,
   sideCards,
+  watchStored,
   type RepertoireView,
 } from './repertoire-store';
 import { defaultSettings } from './settings';
@@ -166,6 +166,64 @@ describe('stores', () => {
   it('reads stored settings over the defaults', async () => {
     await db.settings.put({ ...defaultSettings, coverage: 200, id: 'settings' });
     expect((await readStored()).settings).toEqual({ ...defaultSettings, coverage: 200 });
+  });
+});
+
+describe('watchStored', () => {
+  it('reports what is stored, and again when it changes', async () => {
+    await Promise.all(db.tables.map((t) => t.clear()));
+    const seen: number[] = [];
+    let changed!: () => void;
+    const twice = new Promise<void>((resolve) => (changed = resolve));
+    const stop = watchStored(
+      (stored) => {
+        seen.push(stored.picks.length);
+        if (seen.length === 2) changed();
+      },
+      (error) => {
+        throw error;
+      },
+    );
+    await vi.waitFor(() => expect(seen).toEqual([0]));
+    await addPick({ side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] });
+    await twice;
+    stop();
+    expect(seen).toEqual([0, 1]);
+  });
+
+  it('reports a database that cannot be opened', async () => {
+    db.close();
+    const open = vi.spyOn(db, 'open').mockRejectedValue(new Error('IndexedDB is not available'));
+    const errors: unknown[] = [];
+    const stop = watchStored(
+      () => {},
+      (error) => errors.push(error),
+    );
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    stop();
+    open.mockRestore();
+    expect((errors[0] as Error).message).toBe('IndexedDB is not available');
+    await db.open();
+  });
+});
+
+describe('appendLog', () => {
+  it('adds entries to the review log in order, with increasing ids', async () => {
+    await db.reviewLog.clear();
+    const entry = (ts: number) => ({
+      v: 1 as const,
+      ts,
+      cardKey: AFTER_E4,
+      move: 'c7c5',
+      grade: 'good' as const,
+      assisted: false,
+      flags: [],
+      source: 'drill' as const,
+    });
+    const first = await appendLog(entry(1000));
+    const second = await appendLog(entry(2000));
+    expect(second).toBeGreaterThan(first);
+    expect((await db.reviewLog.orderBy('id').toArray()).map((e) => e.ts)).toEqual([1000, 2000]);
   });
 });
 

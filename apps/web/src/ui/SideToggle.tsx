@@ -14,7 +14,7 @@ const SIDES: { side: Side; name: string }[] = [
 /** Two buttons choosing White or Black. */
 export function SideToggle({ label, side, onChange }: SideToggleProps) {
   return (
-    <div role="group" aria-label={label} className="flex items-center gap-2">
+    <div role="group" className="flex items-center gap-2">
       <span className="text-sm text-stone-600">{label}</span>
       {SIDES.map((s) => (
         <button

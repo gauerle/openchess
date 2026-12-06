@@ -1,5 +1,5 @@
 import { aboutOneIn, nameLabel, reasonText, type OpeningData, type Side } from '@opening-trainer/core';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { EcoData } from '../data/eco';
 import { acceptedSans, cardsInLessons, movesText, sideCards, useRepertoire } from '../data/repertoire-store';
 import { SideToggle } from './SideToggle';
@@ -7,15 +7,17 @@ import { SideToggle } from './SideToggle';
 interface RepertoireProps {
   data: OpeningData;
   eco: EcoData;
+  /** The side from the route (`#/repertoire?side=black`), if any. */
+  side?: Side;
+  go: (route: string) => void;
 }
 
 const SIDE_NAME: Record<Side, string> = { white: 'White', black: 'Black' };
 
 /** Your repertoire for one side: the picks, then every card in repertoire order with its reason. */
-export function Repertoire({ data, eco }: RepertoireProps) {
+export function Repertoire({ data, eco, side: routeSide, go }: RepertoireProps) {
   const view = useRepertoire(data, eco.graph);
-  const [chosen, setChosen] = useState<Side>();
-  const side: Side = chosen ?? (view && !view.picks.some((p) => p.side === 'white') && view.picks.length > 0 ? 'black' : 'white');
+  const side: Side = routeSide ?? (view && !view.picks.some((p) => p.side === 'white') && view.picks.length > 0 ? 'black' : 'white');
   const cards = useMemo(() => (view ? sideCards(view.rep, side) : []), [view, side]);
 
   if (!view) return <p>Loading your repertoire…</p>;
@@ -26,7 +28,7 @@ export function Repertoire({ data, eco }: RepertoireProps) {
   return (
     <section className="space-y-4">
       <h1 className="text-2xl font-semibold">Repertoire</h1>
-      <SideToggle label="Side" side={side} onChange={setChosen} />
+      <SideToggle label="Side" side={side} onChange={(s) => go(`/repertoire?side=${s}`)} />
       {picks.length === 0 ? (
         <p>
           No openings picked for {SIDE_NAME[side]} yet.{' '}

@@ -31,17 +31,32 @@ export const defaultSettings: Settings = {
 /** Opponent replies need at least this many in-band games from the position (§4.4); a constant, not a setting. */
 export const MIN_GAMES = 50;
 
+const whole = (min: number, max: number) => (v: number) => Number.isInteger(v) && v >= min && v <= max;
+
+/** The values each setting may take; any other stored value falls back to that setting's default. */
+const VALID: Record<keyof Settings, (v: number) => boolean> = {
+  coverage: (v) => v >= 10,
+  newPerDay: whole(0, 50),
+  sessionSize: whole(1, 50),
+  retention: (v) => v >= 0.8 && v <= 0.97,
+  depth: whole(1, 15),
+  lessonLength: whole(1, 12),
+  // Above 100 the advantage stop is off.
+  advantageStop: (v) => (v >= 55 && v <= 90) || v > 100,
+};
+
 const KEYS = Object.keys(defaultSettings) as (keyof Settings)[];
 
 /**
- * Stored settings over the defaults: each setting that is stored as a finite number is kept, any
- * other field (the row's `id`, an unknown key, a missing or non-numeric value) is not.
+ * Stored settings over the defaults: each setting stored as a finite number in its range is kept;
+ * any other value falls back to that setting's default alone. Other fields (the row's `id`, an
+ * unknown key) are dropped.
  */
 export function withDefaults(stored: Partial<Record<keyof Settings, unknown>> | undefined): Settings {
   const settings = { ...defaultSettings };
   for (const key of KEYS) {
     const value = stored?.[key];
-    if (typeof value === 'number' && Number.isFinite(value)) settings[key] = value;
+    if (typeof value === 'number' && Number.isFinite(value) && VALID[key](value)) settings[key] = value;
   }
   return settings;
 }
