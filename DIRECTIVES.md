@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.15 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.16 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.16:** after the whole-branch review of Phase 2: a pick can be removed (asks first when learned cards drop); a learned card whose move you change is shown once with the new move, without resetting its schedule; the app asks the browser to keep its storage and shows the last export date; percentages from fewer than `minGames` games say so; Phase 3 starts with the learner simulator, which first compares the "due today" rule (a card missed in a quiz came back in every session that day), and brings Progress (§5.5). Wording brought in line with the code: reach keeps the first ply a position is reached (§4.3); the fallback below `minGames` comes with several bands (Phase 6); stubs are measured in wikitext bytes (§6); FSRS personalisation is Phase 8 (§4, §5, §6, §10, §13) (founder, 2026-12-06).
 
 **Changes in 1.15:** saving settings that drop learned cards asks first, as the line builder does; a new version of the app is offered with "New version — Reload" and never switches under an open page; no "off" for the advantage stop and no home-screen install before Milestone 0 (§4.2, §10) (founder, 2026-12-06).
 
@@ -101,16 +103,16 @@ Existing tools each solve part of the problem:
     **Book first:** a line never stops at advantage while the position after your move still has ECO theory after it (the ECO data continues from it). The main line of the opening is covered first; once the book ends, each common reply gets its own sequence until the advantage stop or the depth limit. Theory is matched by position, so any move order into it counts.
     A checkmate you deliver always stops a line, whether or not a fitted curve exists for the bundle. The decision belongs to the position, so every move order that reaches it gets the same answer.
   - **When a line stops,** the app says why, with the numbers ("from game data"), and points to the next variation to train: the next lesson in order, or in the line builder the nearest branch of yours still open.
-- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06). The same applies when a change of settings (coverage goal, depth, advantage stop) would drop learned cards (1.15).
+- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06). The same applies when a change of settings (coverage goal, depth, advantage stop) would drop learned cards (1.15), and when you remove a pick, which the Repertoire screen allows (1.16). A learned card whose accepted move you change is shown once with its new move in the next session (assisted, like a lesson step), without resetting its schedule (1.16).
 
 ### 4.3 Reach probability
-- Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position (transpositions get their extra weight).
+- Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position at the first ply it can be reached (transpositions of the same length get their extra weight; a longer path into a position already reached earlier is ignored, which removes every cycle; rare in openings) (1.16).
 - Computed by dynamic programming over the graph up to ply 30. Edges that return to a position already on the current path are ignored (no cycles).
 - Example: 1.e4 (100%) … 1…e5 (50%) … 2.Nf3 (100%) … 2…Nc6 (50%) → 25%, about 1 in 4 games.
 
 ### 4.4 Data quality rules
 - **Minimum sample:** a frequency needs at least `minGames` games behind it (start at 50).
-- **Fallback when below `minGames`:** merge neighbouring rating bands, then use all ratings, then smooth toward the parent position's distribution.
+- **Fallback when below `minGames`** (Phase 6, when there are several bands; until then a reply with fewer games is not followed): merge neighbouring rating bands, then use all ratings, then smooth toward the parent position's distribution. A percentage shown from fewer than `minGames` games says so ("few games") and shows its game count (principle 5) (1.16).
 - **Separate tables** per time control (bullet, blitz, rapid, classical) and per rating band (200-point bands).
 - **Which time control drives reach:** the user's most-played time control by default; user setting to pick another.
 - **Your own games** add a personal weight to edges, smoothed the same way.
@@ -149,10 +151,10 @@ The list holds only the replies played at least as often as your coverage goal (
 ### 5.2 Scheduling
 - **FSRS** via `ts-fsrs` (v6), which supports learning and relearning steps natively. Default steps: learning 1 min, 10 min; relearning 10 min.
 - **Target retention** (`requestRetention`): 0.9, user setting.
-- **Default FSRS parameters** until the user has a few hundred reviews; then personalise.
+- **Default FSRS parameters** until the user has a few hundred reviews; then personalise (Phase 8).
 - Same-day learning-step repetitions do not count toward the accuracy check.
 - **Days are your local days**, starting at 04:00 in your timezone (a late-evening session belongs to the same day as its start). FSRS's day counting uses this day, not UTC. **[H]** to compare in the learner simulator when it exists (founder, 2026-12-05).
-- **Due today:** a card past its learning steps is due when its recall probability will be below `requestRetention` by the end of your local day (recall measured in fractional days). **[H]** as above (founder, 2026-12-05).
+- **Due today:** a card past its learning steps is due when its recall probability will be below `requestRetention` by the end of your local day (recall measured in fractional days). **[H]** as above (founder, 2026-12-05). Known issue (whole-branch review, 2026-12-06): a card missed in a lesson quiz graduates with a short stability and is due again in every session that day; the simulator compares this rule with "due only if last reviewed before today, or FSRS due today" at the start of Phase 3.
 - The review log is replayed in time order, so entries written out of order (a clock set back, an import, games) never break or reorder the schedule.
 
 ### 5.3 Choosing what to study
@@ -210,7 +212,7 @@ No AI-written notes (D5). Sources, in order:
 
 **Wikibooks rules**
 - Replay each page title (a move order) into a position key; strip `+` and `#` before parsing (titles are inconsistent); merge pages that reach the same position.
-- Skip stub pages shorter than about 300 characters of text.
+- Skip stub pages shorter than 300 bytes of wikitext (the page length the MediaWiki API reports).
 - Under every excerpt show: page title, link to the page, link to its history (authors), "CC BY-SA 4.0".
 - Call the MediaWiki API from the browser with `origin=*` and an `Api-User-Agent` header; one request at a time; cache pages in IndexedDB.
 
@@ -260,7 +262,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | `tools/pipeline` | Python + DuckDB (§9) |
 | Storage (version 1) | IndexedDB through **Dexie**. Stores: `reviewLog`, `repertoire` (accepted moves per position), `picks` (the ECO lines you chose), `explanations`, `settings`. No card store: card state is rebuilt from the log. `imports` is added with game import (§7) through a later database version (founder, 2026-12-06) |
 | Review log | Append-only. Each entry: `{ v, ts, cardKey, move, grade, assisted, flags, source }` where `source` is drill or game. Card state is always rebuilt by replaying the log. `v` is the log format version, with written migrations |
-| Backup | Export/import of the review log and repertoire as one file |
+| Backup | Export/import of the review log, picks, repertoire and settings as one file (not the explanations cache). The app asks the browser to keep its storage (`navigator.storage.persist`) and shows the date of the last export on Home (1.16) |
 | External calls from the browser | Lichess (games, cloud evaluations), Chess.com (games), Wikibooks (MediaWiki API with `origin=*`). All allow cross-origin requests; one request at a time per service |
 | Later backend | Hono on Cloudflare Workers + Neon Postgres + Drizzle; sync = upload of the review log; Better Auth with Lichess OAuth (prototype first) |
 | Hosting | GitHub Pages until the public version; then Cloudflare Pages for the app and the data bundles |
@@ -304,7 +306,7 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | 0. Foundations | Repository, licence, `core` skeleton with tests, position keys, ECO tree loaded |
 | 1. Small bundle | First small bundle from the pipeline (one month, one band, one time control) |
 | 2. Drill | Repertoire from ECO + bundle; drill screen; grades; learning steps; Wikibooks excerpts → **Milestone 0: daily use starts** |
-| 3. Queue | Priority score, compression, limits, accuracy check, reasons shown (session items are in Phase 2); lines from game data in the drill: common mistake, good alternative, when, their mistake (spike-explanation-sources, ES-Q1/Q2) |
+| 3. Queue | Learner simulator first: compare the "due today" rule (§5.2); priority score, compression, limits, accuracy check, reasons shown (session items are in Phase 2); progress (§5.5); lines from game data in the drill: common mistake, good alternative, when, their mistake (spike-explanation-sources, ES-Q1/Q2) |
 | 4. Your games | Lichess/Chess.com import, deviations, openings report, boost |
 | 5. Explanations | Private study/PGN/Chessbook import; Wikibooks mapping improvements; studies whose authors opt in (licence line + approved list) |
 | 6. Full data | Bundles for all rating bands and time controls; "my move" preference |
