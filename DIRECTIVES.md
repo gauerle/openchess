@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.13 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.14 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.14:** in the line builder, a change that drops cards you have learned asks first; their history is kept and returns with the line (§4.2) (founder, 2026-12-06).
 
 **Changes in 1.13:** after the explanation-sources spike: lines built from game data (common mistake, good alternative, when, their mistake) come in Phase 3; studies whose authors opt in through a licence line in the study, approved in a list in the repository, come in Phase 5; Wikipedia and public-domain books are not planned (§6, §13) (founder, 2026-12-06).
 
@@ -97,7 +99,7 @@ Existing tools each solve part of the problem:
     **Book first:** a line never stops at advantage while the position after your move still has ECO theory after it (the ECO data continues from it). The main line of the opening is covered first; once the book ends, each common reply gets its own sequence until the advantage stop or the depth limit. Theory is matched by position, so any move order into it counts.
     A checkmate you deliver always stops a line, whether or not a fitted curve exists for the bundle. The decision belongs to the position, so every move order that reaches it gets the same answer.
   - **When a line stops,** the app says why, with the numbers ("from game data"), and points to the next variation to train: the next lesson in order, or in the line builder the nearest branch of yours still open.
-- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move.
+- **Building by hand:** you can walk the tree from the start, see each move's game statistics and evaluation, and choose your move at each of your positions; the line continues until you stop, the depth is reached or the advantage stop applies. A move chosen this way is an edited accepted move. When a change drops cards you have already learned from the repertoire, the builder asks first and says how many; their review history is kept and returns if the line comes back (founder, 2026-12-06).
 
 ### 4.3 Reach probability
 - Your moves count as certain; opponent moves count at their frequency. Multiply along a path and **sum over every path** that reaches the position (transpositions get their extra weight).
