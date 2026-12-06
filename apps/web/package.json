@@ -12,8 +12,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@lichess-org/chessground": "10.5.0",
     "@opening-trainer/core": "workspace:*",
-    "chessground": "9.2.1",
     "chessops": "0.15.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -14,7 +14,8 @@ interface OpeningsProps {
 export function Openings({ eco }: OpeningsProps) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<EcoLine>();
-  const results = useMemo(() => searchEco(eco.lines, query, RESULT_LIMIT), [eco.lines, query]);
+  const matches = useMemo(() => searchEco(eco.lines, query), [eco.lines, query]);
+  const results = matches.slice(0, RESULT_LIMIT);
 
   return (
     <section className="space-y-4">
@@ -33,12 +34,18 @@ export function Openings({ eco }: OpeningsProps) {
             />
           </label>
           {query.trim() !== '' && results.length === 0 && <p className="text-sm text-stone-600">No openings match.</p>}
+          {matches.length > results.length && (
+            <p className="text-sm text-stone-600">
+              Showing {results.length} of {matches.length}
+            </p>
+          )}
           <ul className="max-h-[60vh] divide-y divide-stone-200 overflow-y-auto">
             {results.map((line) => (
               <li key={`${line.source.file}:${line.source.line}`}>
                 <button
                   type="button"
                   onClick={() => setSelected(line)}
+                  aria-current={line === selected ? 'true' : undefined}
                   className={`w-full px-2 py-2 text-left hover:bg-stone-100 ${line === selected ? 'bg-amber-100' : ''}`}
                 >
                   <span className="mr-2 font-mono text-sm text-stone-500">{line.eco}</span>
@@ -60,12 +67,20 @@ interface LineViewProps {
   line: EcoLine;
 }
 
-/** The selected line on a board: it plays through once, then each move can be stepped to. */
+/** True when the user asks for less motion: the line is then shown at its final position, not played. */
+function reducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * The selected line on a board: it plays through once (or opens at its final position when the
+ * user asks for reduced motion), then each move can be stepped to.
+ */
 function LineView({ eco, line }: LineViewProps) {
   const frames = useMemo(() => lineFrames(eco.graph, line.sans), [eco.graph, line.sans]);
   const last = frames.length - 1;
-  const [ply, setPly] = useState(0);
-  const [playing, setPlaying] = useState(true);
+  const [playing, setPlaying] = useState(() => !reducedMotion());
+  const [ply, setPly] = useState(() => (playing ? 0 : last));
 
   useEffect(() => {
     if (!playing) return;
@@ -92,16 +107,16 @@ function LineView({ eco, line }: LineViewProps) {
       <Board fen={frame.fen} lastMove={frame.lastMove} />
       <div className="flex gap-2">
         <button type="button" onClick={() => goTo(0)} className="rounded border px-3 py-1" aria-label="Start">
-          ⏮
+          {'⏮\uFE0E'}
         </button>
         <button type="button" onClick={() => goTo(ply - 1)} className="rounded border px-3 py-1" aria-label="Back">
-          ◀
+          {'◀\uFE0E'}
         </button>
         <button type="button" onClick={() => goTo(ply + 1)} className="rounded border px-3 py-1" aria-label="Forward">
-          ▶
+          {'▶\uFE0E'}
         </button>
         <button type="button" onClick={() => goTo(last)} className="rounded border px-3 py-1" aria-label="End">
-          ⏭
+          {'⏭\uFE0E'}
         </button>
       </div>
       <ol className="flex flex-wrap gap-x-1 text-sm">

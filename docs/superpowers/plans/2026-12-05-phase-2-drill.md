@@ -6,7 +6,7 @@
 
 **Architecture:** All chess and learning logic is pure TypeScript in `packages/core` (opening data, reach, Practical move, repertoire and lessons, reasons, grading and the item runner, FSRS replay, session builder), tested first with Vitest and fast-check. `apps/web` is React 19 + Vite 8: it loads the bundle with sql.js, keeps state in IndexedDB through Dexie, draws the board with chessground, fetches Wikibooks and evaluations from the browser, and is deployed to GitHub Pages by a workflow.
 
-**Tech Stack:** TypeScript (strict), Vitest, fast-check, chessops, ts-fsrs 6, React 19, Vite 8, Tailwind 4, chessground 9, sql.js 1.17, Dexie 4, vite-plugin-pwa 2, stockfish 19 (lite single-threaded), Playwright 1.65.
+**Tech Stack:** TypeScript (strict), Vitest, fast-check, chessops, ts-fsrs 6, React 19, Vite 8, Tailwind 4, @lichess-org/chessground 10.5 (the `chessground` package is deprecated on npm; founder, after Task 10), sql.js 1.17, Dexie 4, vite-plugin-pwa 2, stockfish 19 (lite single-threaded), Playwright 1.65.
 
 **Spec:** `docs/shaping/phase-2.md` (selected shape C + W-B, breadboard, slices V1–V8, founder choices Q1–Q7) and `DIRECTIVES.md` 1.3 §4, §5.1–5.3, §6, §8, §10, §11, §12.
 
@@ -469,12 +469,12 @@ test('learning cards that fall due come back as one-card items', ...);
 
 ### Task 10 (V1): Live app with the bundle and ECO search
 
-**Files:** Modify `apps/web/package.json` (deps: `@opening-trainer/core: workspace:*`, `chessground@9.2.1`, `chessops@0.15.2`, `sql.js@1.17.0`; dev: `tailwindcss@4.3.5`, `@tailwindcss/vite`, `vitest`, `@types/sql.js`), `vite.config.ts` (`base: process.env.BASE_PATH ?? '/'`, Tailwind plugin), `src/main.tsx`, `src/App.tsx`. Create `src/routes.ts`, `src/data/bundle.ts`, `src/data/bundle.test.ts`, `src/ui/Board.tsx`, `src/ui/Home.tsx`, `src/ui/Openings.tsx`, `packages/core/src/eco/search.ts` (+ test), `.github/workflows/deploy-pages.yml`.
+**Files:** Modify `apps/web/package.json` (deps: `@opening-trainer/core: workspace:*`, `@lichess-org/chessground@10.5.0`, `chessops@0.15.2`, `sql.js@1.17.0`; dev: `tailwindcss@4.3.5`, `@tailwindcss/vite`, `vitest`, `@types/sql.js`), `vite.config.ts` (`base: process.env.BASE_PATH ?? '/'`, Tailwind plugin), `src/main.tsx`, `src/App.tsx`. Create `src/routes.ts`, `src/data/bundle.ts`, `src/data/bundle.test.ts`, `src/ui/Board.tsx`, `src/ui/Home.tsx`, `src/ui/Openings.tsx`, `packages/core/src/eco/search.ts` (+ test), `.github/workflows/deploy-pages.yml`.
 
 **Interfaces — Produces:**
 ```ts
 // core
-export function searchEco(lines: readonly EcoLine[], query: string, limit?: number): EcoLine[]; // case- and accent-insensitive on name; exact ECO code prefix (e.g. "B2"); ranked: code match, then name starts-with, then contains; then fewer moves
+export function searchEco(lines: readonly EcoLine[], query: string, limit?: number): EcoLine[]; // case-, accent- and punctuation-insensitive on name (apostrophes dropped, hyphens and other punctuation as spaces); exact ECO code prefix, only when the query is typed as an uppercase code /^[A-E]\d{0,2}$/ (e.g. "B2"; "e4", "c4" and "e" search names); ranked: code match, then name starts-with, then contains; then fewer moves
 // web
 export function isGzip(bytes: Uint8Array): boolean;            // 1f 8b
 export async function loadBundle(url: string): Promise<OpeningData>; // fetch → (gzip? DecompressionStream) → sql.js (wasm via ?url import) → openingDataFromRows
@@ -486,6 +486,8 @@ The bundle and ECO TSVs are imported with `?url` / `?raw` from the repository (`
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
 - [ ] **Step 5:** Home shows "Rapid, 800–999, Sep 2025 (from game data)" from the bundle meta; Openings shows the search and the selected line on a board. Check by `pnpm --filter @opening-trainer/web build && pnpm --filter @opening-trainer/web preview` in the Browser pane: search "Sicilian", the line plays on the board; no console errors.
 - [ ] **Step 6: Commit** `feat(web): app shell, bundle loader, ECO search, Pages workflow`
+
+Task 10 review (applied): `loadBundle` rejects a bundle whose meta `schema_version` is not 1 and a corrupt gzip with a plain message; load errors show the message with a "Try again" link; an `ErrorBoundary` wraps `<main>`; `build.chunkSizeWarningLimit` is 1000 kB (the ECO TSVs are about 400 kB of the main chunk), so the warning flags real growth; `deploy-pages.yml` runs `pnpm typecheck` before the build. A bundle rebuild pushed by `build-bundle.yml` (GITHUB_TOKEN) does not start the Pages workflow: run it by hand afterwards.
 
 ### Task 11 (V2): Repertoire from a pick
 
@@ -507,6 +509,8 @@ Openings: side toggle; preview builds the repertoire with the candidate pick add
 
 - [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count Task 5A recorded at the defaults (49 cards in 25 lessons on the rebuilt bundle, evaluation fix e71c155; record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
 - [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
+
+Notes from the Task 10 review: Openings now gets only `eco`; pass it `data` too for the preview. The Board's `orientation` follows the side toggle.
 
 ### Task 12 (V3 + V4): Drill, reviews and the smoke test
 
@@ -533,6 +537,8 @@ The founder runs `pnpm --filter @opening-trainer/web exec playwright install chr
 - [ ] **Step 4:** `pnpm --filter @opening-trainer/web e2e` → PASS; `pnpm test` green.
 - [ ] **Step 5:** Add `pnpm exec playwright install --with-deps chromium` and the e2e run to `deploy-pages.yml` before the build.
 - [ ] **Step 6: Commit** `feat(web): drill sessions with lessons, reviews and the smoke test`
+
+Notes from the Task 10 review: Playwright builds with base `/` first, and the Pages build (`BASE_PATH=/openchess/`) comes after it, since both write `apps/web/dist`. The vitest include is `src/**/*.test.ts`: widen it if a `.tsx` test is added. The `ErrorBoundary` around `<main>` already exists (`src/ui/ErrorBoundary.tsx`).
 
 ### Task 13 (V5): Evaluations and full feedback
 
@@ -591,6 +597,8 @@ Line builder (`#/build`, opened from the nav at the start for a chosen side, or 
 - [ ] **Step 5:** Browser pane: as White, walk 1.e4 c5, choose 2.c3 instead of 2.Nf3, follow replies to a stop marker; the repertoire below changes and learned cards elsewhere stay.
 - [ ] **Step 6: Commit** `feat: step-by-step line builder`
 
+Note from the Task 10 review: `useHashRoute` returns the whole hash path, so a route like `#/build?…` needs its query split off before routes are compared.
+
 ### Task 16 (V8): Settings, backup, offline, About → Milestone 0
 
 **Files:** Modify `apps/web/package.json` (`vite-plugin-pwa@2.0.0`), `vite.config.ts`. Create `src/ui/Settings.tsx`, `src/ui/Backup.tsx`, `src/ui/About.tsx`, `src/data/backup.ts`, `src/data/backup.test.ts`; modify `README.md`, `CLAUDE.md`.
@@ -602,7 +610,7 @@ export function parseBackup(text: string): Result<Backup, string>; // rejects ot
 export async function exportAll(): Promise<Blob>;
 export async function importAll(b: Backup): Promise<void>;          // one Dexie transaction: clear and fill reviewLog, picks, repertoire, settings
 ```
-`dayStartOffset` is not a user setting: wherever `SchedulerSettings` or `SessionSettings` is built from `Settings`, it comes from `((4·60 + new Date().getTimezoneOffset()) mod 1440)` minutes, computed in the app (`clock.ts`), never in core (DIRECTIVES 1.7). PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97), repertoire depth (1–15), lesson length (1–12), advantage stop (55–90%). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
+`dayStartOffset` is not a user setting: wherever `SchedulerSettings` or `SessionSettings` is built from `Settings`, it comes from `((4·60 + new Date().getTimezoneOffset()) mod 1440)` minutes, computed in the app (`clock.ts`), never in core (DIRECTIVES 1.7). PWA: `generateSW`, precache the app, the bundle, the index and sql.js wasm (`maximumFileSizeToCacheInBytes: 6_000_000`); runtime `CacheFirst` for `/stockfish/`. Workbox `globPatterns` must include `gz` and `wasm` (the bundle and sql.js), not only the defaults (Task 10 review). Settings: coverage N (≥ 10), new a day (0–50), session size (1–50), retention (0.80–0.97), repertoire depth (1–15), lesson length (1–12), advantage stop (55–90%). About: licences and links — AGPL-3.0 (this app), Stockfish 19 GPL-3.0 with source links (official-stockfish/Stockfish, nmrugg/stockfish.js), chessground and chessops GPL-3.0, ts-fsrs MIT, sql.js MIT, Dexie Apache-2.0, Lichess datasets CC0, ECO names CC0, Wikibooks CC BY-SA 4.0.
 
 - [ ] **Step 1: Failing tests:** `parseBackup` round-trips an export; rejects `{"format":"other"}`, `v: 2`, `"not json"`, a log entry without `cardKey` — and (Review Focus 3) a failed import leaves the tables as they were (unit test with `fake-indexeddb`).
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
@@ -611,4 +619,4 @@ export async function importAll(b: Backup): Promise<void>;          // one Dexie
 - [ ] **Step 7:** README status → "Phase 2 — Drill (Milestone 0)"; CLAUDE.md stack/commands updated.
 - [ ] **Step 8: Commit** `feat(web): settings, backup, offline use and licences (Milestone 0)`
 
-After Task 16: ask the founder to fast-forward `main` and push; the founder turns on GitHub Pages (Settings → Pages → Source: GitHub Actions); I watch the deploy and open the live URL in the Browser pane.
+After Task 16: the founder turns on GitHub Pages (Settings → Pages → Source: GitHub Actions) **before** pushing `main`, otherwise the first run fails at `configure-pages` (if it does, re-run the workflow by hand); then the founder fast-forwards `main` and pushes; I watch the deploy and open the live URL in the Browser pane.

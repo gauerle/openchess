@@ -1,10 +1,10 @@
-import { Chessground } from 'chessground';
-import type { Api } from 'chessground/api';
-import type { Color, Key } from 'chessground/types';
+import { Chessground } from '@lichess-org/chessground';
+import type { Api } from '@lichess-org/chessground/api';
+import type { Color, Key } from '@lichess-org/chessground/types';
 import { useEffect, useRef } from 'react';
-import 'chessground/assets/chessground.base.css';
-import 'chessground/assets/chessground.brown.css';
-import 'chessground/assets/chessground.cburnett.css';
+import '@lichess-org/chessground/assets/chessground.base.css';
+import '@lichess-org/chessground/assets/chessground.brown.css';
+import '@lichess-org/chessground/assets/chessground.cburnett.css';
 
 interface BoardProps {
   fen: string;

@@ -1,6 +1,8 @@
 # Builds apps/web and publishes it to GitHub Pages (DIRECTIVES.md §10: GitHub Pages until the public version).
 # Runs on every push to main, or by hand: Actions -> "Deploy to GitHub Pages" -> Run workflow.
 # Needs Settings -> Pages -> Source: GitHub Actions.
+# A bundle rebuild pushed by build-bundle.yml (with GITHUB_TOKEN) does not start this workflow:
+# run it by hand afterwards to publish the new bundle.
 name: Deploy to GitHub Pages
 
 on:
@@ -35,6 +37,9 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Typecheck
+        run: pnpm typecheck
 
       - name: Build the app
         # The repository is gauerle/openchess, so Pages serves the app under /openchess/.

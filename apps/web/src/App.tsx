@@ -4,6 +4,9 @@ import bundleUrl from '../../../data/bundles/2025-09-800-rapid.sqlite.gz?url';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
 import { useHashRoute } from './routes';
+import { errorMessage } from './ui/error-message';
+import { ErrorBoundary } from './ui/ErrorBoundary';
+import { ErrorMessage } from './ui/ErrorMessage';
 import { Home } from './ui/Home';
 import { Openings } from './ui/Openings';
 
@@ -25,7 +28,7 @@ export function App() {
     let cancelled = false;
     Promise.all([loadBundle(bundleUrl), Promise.resolve().then(loadEco)]).then(
       ([data, eco]) => !cancelled && setApp({ status: 'ready', data, eco }),
-      (error: unknown) => !cancelled && setApp({ status: 'error', message: String(error) }),
+      (error: unknown) => !cancelled && setApp({ status: 'error', message: errorMessage(error) }),
     );
     return () => {
       cancelled = true;
@@ -39,17 +42,20 @@ export function App() {
           <a
             key={item.route}
             href={`#${item.route}`}
+            aria-current={route === item.route ? 'page' : undefined}
             className={route === item.route ? 'font-semibold' : 'text-stone-600 hover:text-stone-900'}
           >
             {item.label}
           </a>
         ))}
       </nav>
-      <main>
-        {app.status === 'loading' && <p>Loading the opening data…</p>}
-        {app.status === 'error' && <p className="text-red-700">Could not load the opening data: {app.message}</p>}
-        {app.status === 'ready' && (route === '/openings' ? <Openings eco={app.eco} /> : <Home data={app.data} />)}
-      </main>
+      <ErrorBoundary>
+        <main>
+          {app.status === 'loading' && <p>Loading the opening data…</p>}
+          {app.status === 'error' && <ErrorMessage title="Could not load the opening data." message={app.message} />}
+          {app.status === 'ready' && (route === '/openings' ? <Openings eco={app.eco} /> : <Home data={app.data} />)}
+        </main>
+      </ErrorBoundary>
     </div>
   );
 }

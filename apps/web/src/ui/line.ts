@@ -1,5 +1,5 @@
 import { keyAfterMoves, type EcoGraph } from '@opening-trainer/core';
-import type { Key } from 'chessground/types';
+import type { Key } from '@lichess-org/chessground/types';
 
 /** One board position along a line: the FEN and the squares of the move that led to it. */
 export interface LineFrame {
