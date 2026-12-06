@@ -5,7 +5,7 @@ import { sideToMove } from './opening-data';
 import { positionKey, type PositionKey } from './position-key';
 import { playFromKey, type Card, type Repertoire } from './repertoire';
 import type { Item, ItemStep, StepMode } from './runner';
-import { isDue, type CardState, type LogEntry, type SchedulerSettings } from './scheduler';
+import { isDue, localDayStart, type CardState, type LogEntry, type SchedulerSettings } from './scheduler';
 
 export interface SessionSettings extends SchedulerSettings {
   /** Daily new cards (§5.3). */
@@ -35,12 +35,6 @@ const START = positionKey(Chess.default());
 
 const DAY_MS = 86_400_000;
 
-/** The start of the local day holding `now` (DIRECTIVES 1.7 §5.2); checks the offset as the scheduler does. */
-function localDayStart(now: number, offset: number): number {
-  if (!(offset >= 0 && offset < DAY_MS)) throw new RangeError(`dayStartOffset must be in [0, ${DAY_MS}), got ${offset}`);
-  return Math.floor((now - offset) / DAY_MS) * DAY_MS + offset;
-}
-
 /**
  * The steps of the line from the start to `card` (its `path`), the card's own position last, played
  * with its first accepted move. `mode` gives the mode of each card of yours on the line; the
@@ -69,8 +63,8 @@ function lineSteps(rep: Repertoire, card: Card, mode: (c: Card) => StepMode): It
 }
 
 /**
- * Due reviews: the first `sessionSize` introduced cards that are due, in repertoire order (the
- * priority score and compression come in Phase 3). The deepest card not yet covered makes an item
+ * Due reviews: of the introduced cards that are due, the `sessionSize` with the highest reach, ties
+ * in repertoire order (until the priority score and compression of Phase 3; DIRECTIVES 1.9 §5.3). The deepest card not yet covered makes an item
  * of its line: the due cards on it are `due` (and covered), introduced cards between its first and
  * last due card are `check`, everything else plays itself, so a card is asked once per session.
  * On equal depth, the card earlier in repertoire order goes first. Items in repertoire order.
@@ -81,7 +75,7 @@ function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState
       const state = states.get(c.key);
       return state !== undefined && isDue(state, now, s);
     })
-    .sort((a, b) => compareLines(cardLine(a), cardLine(b)))
+    .sort((a, b) => b.reach - a.reach || compareLines(cardLine(a), cardLine(b)))
     .slice(0, s.sessionSize);
   const dueKeys = new Set(due.map((c) => c.key));
   const covered = new Set<PositionKey>();
@@ -101,21 +95,46 @@ function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState
   return items.sort((a, b) => compareLines(itemLine(a), itemLine(b)));
 }
 
-/** Cards introduced since `dayStart`, each counted once. */
-function introducedSince(log: readonly LogEntry[], dayStart: number): number {
+/** Cards introduced in the local day starting at `dayStart`, each counted once. */
+function introducedOn(log: readonly LogEntry[], dayStart: number): number {
   const keys = new Set<PositionKey>();
-  for (const e of log) if (e.grade === null && e.flags.includes('introduced') && e.ts >= dayStart) keys.add(e.cardKey);
+  for (const e of log) {
+    if (e.grade === null && e.flags.includes('introduced') && e.ts >= dayStart && e.ts < dayStart + DAY_MS) {
+      keys.add(e.cardKey);
+    }
+  }
   return keys.size;
 }
 
 /**
- * New lessons, in the order given, within `newPerDay` less the cards introduced since `dayStart`:
+ * New cards left today: `newPerDay` less the cards introduced in the local day holding `now`
+ * (entries with grade `null` and flag `introduced`, each card once), never below 0. Throws a
+ * `RangeError` for settings `buildSession` rejects.
+ */
+export function newCardsLeft(log: readonly LogEntry[], s: SessionSettings, now: number): number {
+  checkSession(s);
+  return Math.max(0, s.newPerDay - introducedOn(log, localDayStart(now, s.dayStartOffset)));
+}
+
+/** Throws a `RangeError` unless `newPerDay` is a whole number ≥ 0, `sessionSize` one ≥ 1, and the day offset is valid. */
+function checkSession(s: SessionSettings): void {
+  if (!Number.isInteger(s.newPerDay) || s.newPerDay < 0) {
+    throw new RangeError(`newPerDay must be a whole number from 0, got ${s.newPerDay}`);
+  }
+  if (!Number.isInteger(s.sessionSize) || s.sessionSize < 1) {
+    throw new RangeError(`sessionSize must be a whole number from 1, got ${s.sessionSize}`);
+  }
+  localDayStart(0, s.dayStartOffset);
+}
+
+/**
+ * New lessons, in the order given, within `newCardsLeft` (the local day's introductions counted):
  * an intro item for each (its new cards `new`), then a quiz item for each (the same steps, `due`).
  * Only cards not yet introduced are new, and only they count. A lesson waits (is skipped) while
  * its line holds a card of yours not yet introduced; cards of lessons already chosen count as
- * introduced. Whole lessons are taken while they fit; the first that does not fit ends the list,
- * except that on a day with no introductions yet a lesson larger than the whole limit is cut to its
- * first `newPerDay` new cards. An intro item ends at its last new card.
+ * introduced. Whole lessons are taken while they fit; the first that does not fit ends the list
+ * (DIRECTIVES 1.9 §5.3), except that on a day with no introductions yet a lesson larger than the
+ * whole limit is cut to its first `newPerDay` new cards. An intro item ends at its last new card.
  */
 function lessonItems(
   rep: Repertoire,
@@ -123,10 +142,11 @@ function lessonItems(
   states: ReadonlyMap<PositionKey, CardState>,
   log: readonly LogEntry[],
   s: SessionSettings,
-  dayStart: number,
+  now: number,
 ): Item[] {
-  const today = introducedSince(log, dayStart);
-  let left = s.newPerDay - today;
+  let left = newCardsLeft(log, s, now);
+  /** Nothing was introduced today: the cut below may apply. */
+  const emptyDay = left === s.newPerDay;
   const chosen = new Set<PositionKey>();
   /** Cards introduced before, or in a lesson chosen for this session. */
   const known = (k: PositionKey) => states.has(k) || chosen.has(k);
@@ -145,7 +165,7 @@ function lessonItems(
     if (line(cards.at(-1)!).some((st) => st.mine && st.mode === 'auto' && !known(st.key))) continue;
     if (cards.length > left) {
       // Whole lessons while they fit; one larger than the whole limit is cut on an empty day.
-      if (today > 0 || chosen.size > 0) break;
+      if (!emptyDay || chosen.size > 0) break;
       cards = cards.slice(0, left);
     }
     left -= cards.length;
@@ -167,8 +187,8 @@ function lessonItems(
  * holding `now` for `s.dayStartOffset` (DIRECTIVES 1.7 §5.2). Lesson ids are not stored: lessons
  * are matched to the log only through their cards.
  *
- * Throws a `RangeError` when `dayStartOffset` is not in [0, 1 day) or `dayStart` is not the start
- * of the local day holding `now`.
+ * Throws a `RangeError` unless `newPerDay` is a whole number ≥ 0 and `sessionSize` one ≥ 1, when
+ * `dayStartOffset` is not in [0, 1 day), or when `dayStart` is not `localDayStart(now, dayStartOffset)`.
  */
 export function buildSession(
   rep: Repertoire,
@@ -179,19 +199,20 @@ export function buildSession(
   now: number,
   dayStart: number,
 ): Item[] {
+  checkSession(s);
   const expected = localDayStart(now, s.dayStartOffset);
   if (dayStart !== expected) {
     throw new RangeError(`dayStart ${dayStart} is not the start of the local day holding ${now} (${expected})`);
   }
-  return [...reviewItems(rep, states, s, now), ...lessonItems(rep, lessons, states, log, s, dayStart)];
+  return [...reviewItems(rep, states, s, now), ...lessonItems(rep, lessons, states, log, s, now)];
 }
 
 /**
  * Cards in a learning or relearning step that has fallen due at `now`, each as a one-card item
  * (kind `learning`): the line from the start plays itself up to the card, which is asked (`due`).
  * Cards never graded are left out (their lesson quiz asks them), and so are cards in `exclude`
- * (already waiting in the session). Repertoire order. Throws a `RangeError` when
- * `dayStartOffset` is not in [0, 1 day).
+ * (already waiting in the session). Repertoire order. Throws a `RangeError` for settings
+ * `buildSession` rejects.
  */
 export function learningItems(
   rep: Repertoire,
@@ -200,7 +221,7 @@ export function learningItems(
   now: number,
   exclude: ReadonlySet<PositionKey>,
 ): Item[] {
-  localDayStart(now, s.dayStartOffset);
+  checkSession(s);
   return [...rep.cards.values()]
     .filter((c) => {
       const state = states.get(c.key);

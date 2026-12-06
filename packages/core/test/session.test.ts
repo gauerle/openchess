@@ -4,6 +4,7 @@ import {
   buildSession,
   isDue,
   learningItems,
+  newCardsLeft,
   keyAfterMoves,
   replay,
   splitLessons,
@@ -70,7 +71,7 @@ const long = [...line, 'd6', 'O-O'];
 const l = (n: number) => key(long.slice(0, n));
 const lesson = (cards: PositionKey[], reach = 1): Lesson => ({ id: `white:${cards[0]}`, side: 'white', name: '', cards, reach });
 /** Positions outside the repertoire, introduced today on another line. */
-const elsewhere = ['d4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6', 'Bg5', 'Be7'].map((_, i, all) => key(all.slice(0, i + 1)));
+const elsewhere = ['Nf3', 'Nf6', 'g3', 'g6', 'Bg2', 'Bg7', 'O-O', 'O-O'].map((_, i, all) => key(all.slice(0, i + 1)));
 
 function entry(ts: number, cardKey: PositionKey, grade: LogEntry['grade']): LogEntry {
   return grade === null
@@ -266,6 +267,114 @@ describe('buildSession', () => {
     const bad = settings({ dayStartOffset: OFFSET + DAY });
     expect(() => buildSession(rep, [], new Map(), [], bad, now, dayStart)).toThrow(RangeError);
     expect(() => learningItems(rep, new Map(), bad, now, new Set())).toThrow(RangeError);
+  });
+
+  test('new cards left today count each card introduced in the local day once', () => {
+    const s = settings({ newPerDay: 10 });
+    const log = [
+      // Three cards today, one of them twice.
+      ...elsewhere.slice(0, 3).flatMap((c) => introducedOnly(c, dayStart + HOUR)),
+      ...introducedOnly(elsewhere[0]!, dayStart + 2 * HOUR),
+      // Yesterday, and tomorrow (a clock set back): not today.
+      ...introducedOnly(elsewhere[3]!, dayStart - 1),
+      ...introducedOnly(elsewhere[4]!, dayStart + DAY),
+      // No grade and no introduced flag: not an introduction.
+      { ...entry(dayStart + HOUR, elsewhere[5]!, null), flags: [] },
+      // Graded today: a review, not an introduction.
+      entry(dayStart + HOUR, elsewhere[6]!, 'good'),
+    ];
+    expect(newCardsLeft(log, s, now)).toBe(7);
+    expect(newCardsLeft(log, s, dayStart + DAY - 1)).toBe(7);
+    // Next local day: only the entry dated then counts.
+    expect(newCardsLeft(log, s, dayStart + DAY)).toBe(9);
+    expect(newCardsLeft(log, settings({ newPerDay: 2 }), now)).toBe(0);
+    expect(newCardsLeft([], settings({ newPerDay: 0 }), now)).toBe(0);
+
+    // The session uses the same count: with four more introduced today, three of six one-card lessons.
+    const rep = repertoire(singleLine(long));
+    const ones = [0, 2, 4, 6, 8, 10].map((n) => lesson([l(n)]));
+    const busier = [...log, ...elsewhere.slice(3, 7).flatMap((c) => introducedOnly(c, dayStart + 3 * HOUR))];
+    expect(newCardsLeft(busier, s, now)).toBe(3);
+    const items = buildSession(rep, ones, replay(busier, s), busier, s, now, dayStart);
+    expect(items.filter((i) => i.kind === 'lesson-intro').map((i) => i.lessonId)).toEqual(ones.slice(0, 3).map((x) => x.id));
+  });
+
+  test('newPerDay must be a whole number from 0, and sessionSize a whole number from 1', () => {
+    const rep = repertoire(singleLine(long));
+    const calls = (s: SessionSettings) => [
+      () => buildSession(rep, [], new Map(), [], s, now, dayStart),
+      () => learningItems(rep, new Map(), s, now, new Set()),
+      () => newCardsLeft([], s, now),
+    ];
+    const bad = [Number.NaN, Number.POSITIVE_INFINITY, 2.5, -1];
+    for (const newPerDay of bad) for (const call of calls(settings({ newPerDay }))) expect(call).toThrow(RangeError);
+    for (const sessionSize of [...bad, 0]) for (const call of calls(settings({ sessionSize }))) expect(call).toThrow(RangeError);
+    for (const call of calls(settings({ newPerDay: 0, sessionSize: 1 }))) expect(call).not.toThrow();
+  });
+
+  test('when more cards are due than the session size, the most reached are taken, then shown in repertoire order', () => {
+    // 1.e4 in 1,000 games and 1.d4 in 3,000: White plays 1.e4 (reach 1), then meets 1…c5 in 40%
+    // of games; Black meets 1.d4 in 75%.
+    const rep = repertoire(
+      [
+        { line: [], san: 'e4', games: 1000 },
+        { line: [], san: 'd4', games: 3000 },
+        { line: ['e4'], san: 'e5', games: 600 },
+        { line: ['e4'], san: 'c5', games: 400 },
+        { line: ['e4', 'e5'], san: 'Nf3', games: 600 },
+        { line: ['e4', 'c5'], san: 'Nf3', games: 400 },
+        { line: ['d4'], san: 'd5', games: 3000 },
+      ],
+      [kingsPawn, { id: 2, side: 'black', eco: 'X00', name: 'Line 2', sans: ['d4', 'd5'] }],
+    );
+    const sicilian = key(['e4', 'c5']);
+    const d4 = key(['d4']);
+    const openSicilian = key(['e4', 'e5']);
+    expect([sicilian, d4, openSicilian].map((c) => rep.cards.get(c)?.reach)).toEqual([0.4, 0.75, 0.6]);
+    const log = [sicilian, d4, openSicilian].flatMap((c) => introducedOnly(c));
+    const dueSteps = (sessionSize: number) =>
+      session(rep, log, settings({ newPerDay: 0, sessionSize })).map((i) => [i.side, modes(i).filter(([, m]) => m === 'due')]);
+    // In repertoire order the White card after 1…c5 comes first; by reach the Black card does.
+    expect(dueSteps(1)).toEqual([['black', [[d4, 'due']]]]);
+    expect(dueSteps(2)).toEqual([
+      ['white', [[openSicilian, 'due']]],
+      ['black', [[d4, 'due']]],
+    ]);
+    expect(dueSteps(3)).toEqual([
+      ['white', [[sicilian, 'due']]],
+      ['white', [[openSicilian, 'due']]],
+      ['black', [[d4, 'due']]],
+    ]);
+  });
+
+  test('on equal reach the due card earlier in repertoire order is taken', () => {
+    const rep = repertoire(singleLine(long));
+    const log = [l(2), l(4)].flatMap((c) => introducedOnly(c));
+    expect(session(rep, log, settings({ newPerDay: 0, sessionSize: 1 })).map(modes)).toEqual([
+      [[l(0), 'auto'], [l(2), 'due']],
+    ]);
+  });
+
+  test('stops at the first lesson that does not fit, even when a smaller one further down would', () => {
+    // A White lesson of four cards and an unrelated Black lesson of two.
+    const rep = repertoire([...singleLine(long), ...singleLine(['d4', 'd5', 'c4', 'e6'])], [
+      kingsPawn,
+      { id: 2, side: 'black', eco: 'X00', name: 'Line 2', sans: ['d4', 'd5'] },
+    ]);
+    const four = lesson([l(0), l(2), l(4), l(6)]);
+    const black = [key(['d4']), key(['d4', 'd5', 'c4'])];
+    expect(black.every((c) => rep.cards.get(c)?.side === 'black')).toBe(true);
+    const two: Lesson = { id: `black:${black[0]}`, side: 'black', name: '', cards: black, reach: 1 };
+    // Seven introduced today: three left.
+    const s = settings({ newPerDay: 10 });
+    const log = elsewhere.slice(0, 7).flatMap((c) => introducedOnly(c, dayStart + HOUR));
+    const intros = (lessons: Lesson[]) =>
+      buildSession(rep, lessons, replay(log, s), log, s, now, dayStart)
+        .filter((i) => i.kind === 'lesson-intro')
+        .map((i) => i.lessonId);
+    // The four-card lesson does not fit: the two-card lesson after it waits for another day.
+    expect(intros([four, two])).toEqual([]);
+    expect(intros([two, four])).toEqual([two.id]);
   });
 });
 

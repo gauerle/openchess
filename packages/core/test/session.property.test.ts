@@ -9,11 +9,13 @@ import {
   ecoNameAt,
   isDue,
   learningItems,
+  newCardsLeft,
   positionKey,
   replay,
   sideToMove,
   splitLessons,
   type AcceptedEntry,
+  type Card,
   type CardState,
   type Grade,
   type Item,
@@ -65,13 +67,21 @@ const settingsArb: fc.Arbitrary<SessionSettings> = fc.record({
   dayStartOffset: fc.integer({ min: 0, max: DAY - 1 }),
 });
 
-/** Minutes ago (learning steps), hours, or days (reviews). */
-const agoArb = fc.oneof(fc.integer({ min: 0, max: 30 * MIN }), fc.integer({ min: 0, max: DAY }), fc.integer({ min: 0, max: 40 * DAY }));
+/** Minutes (learning steps), hours, or days to weeks (reviews). */
+const gapArb = fc.oneof(
+  fc.integer({ min: 0, max: 30 * MIN }),
+  fc.integer({ min: 30 * MIN, max: DAY }),
+  fc.integer({ min: DAY, max: 21 * DAY }),
+);
 
-const eventArb = fc.record({
+/** One card's history: an introduction, then 1–6 grades `gap` apart, the last `lead` before now. */
+const historyArb = fc.record({
   card: fc.nat(),
-  what: fc.constantFrom<(Grade | null)[]>(null, null, 'good', 'good', 'hard', 'again'),
-  ago: agoArb,
+  lead: gapArb,
+  grades: fc.array(fc.record({ grade: fc.constantFrom<Grade[]>('good', 'good', 'hard', 'again'), gap: gapArb }), {
+    minLength: 1,
+    maxLength: 6,
+  }),
 });
 
 /** A number from a lesson id and a seed, to shuffle lessons reproducibly. */
@@ -96,22 +106,30 @@ const caseArb: fc.Arbitrary<Case> = fc
   .record({
     rep: fc.nat({ max: 1 }),
     lessonLength: fc.integer({ min: 1, max: 12 }),
-    events: fc.array(eventArb, { maxLength: 120 }),
+    // Few cards (days with no introduction yet, so lessons get cut) or many (long lines to check).
+    histories: fc.oneof(fc.array(historyArb, { maxLength: 10 }), fc.array(historyArb, { maxLength: 80, size: 'max' })),
     s: settingsArb,
     later: fc.integer({ min: 0, max: 10 * DAY }),
     // Sometimes the lessons come in another order, so some must wait for the cards on their line.
     shuffle: fc.option(fc.integer({ min: 1, max: 1_000_000 })),
   })
-  .map(({ rep: r, lessonLength, events, s, later, shuffle }) => {
+  .map(({ rep: r, lessonLength, histories, s, later, shuffle }) => {
     const rep = reps[r]!;
     const keys = [...rep.cards.keys()].sort();
     const now = t0 + later;
-    const log = events.map(({ card, what, ago }): LogEntry => {
+    const log: LogEntry[] = [];
+    const seen = new Set<PositionKey>();
+    for (const { card, lead, grades } of histories) {
       const cardKey = keys[card % keys.length]!;
-      return what === null
-        ? { v: 1, ts: now - ago, cardKey, move: '', grade: null, assisted: true, flags: ['introduced'], source: 'drill' }
-        : { v: 1, ts: now - ago, cardKey, move: '', grade: what, assisted: false, flags: [], source: 'drill' };
-    });
+      if (seen.has(cardKey)) continue;
+      seen.add(cardKey);
+      let ts = now - lead - grades.reduce((sum, g) => sum + g.gap, 0);
+      log.push({ v: 1, ts, cardKey, move: '', grade: null, assisted: true, flags: ['introduced'], source: 'drill' });
+      for (const { grade, gap } of grades) {
+        ts += gap;
+        log.push({ v: 1, ts, cardKey, move: '', grade, assisted: false, flags: [], source: 'drill' });
+      }
+    }
     const split = splitLessons(rep, nameAt, lessonLength);
     const lessons = shuffle === null ? split : [...split].sort((a, b) => mix(a.id, shuffle) - mix(b.id, shuffle) || (a.id < b.id ? -1 : 1));
     return { rep, lessons, log, states: replay(log, s), s, now, dayStart: localDayStart(now, s.dayStartOffset) };
@@ -122,7 +140,32 @@ function session(c: Case): Item[] {
 }
 
 function introducedToday(c: Case): number {
-  return new Set(c.log.filter((e) => e.grade === null && e.flags.includes('introduced') && e.ts >= c.dayStart).map((e) => e.cardKey)).size;
+  const today = c.log.filter((e) => e.grade === null && e.flags.includes('introduced') && e.ts >= c.dayStart && e.ts < c.dayStart + DAY);
+  return new Set(today.map((e) => e.cardKey)).size;
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Repertoire order of cards: White first, then the uci sequence of the path and the card's move. */
+function compareCards(a: Card, b: Card): number {
+  if (a.side !== b.side) return a.side === 'white' ? -1 : 1;
+  const x = [...a.path.map((m) => m.uci), a.accepted[0]!];
+  const y = [...b.path.map((m) => m.uci), b.accepted[0]!];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return compare(x[i]!, y[i]!);
+  return x.length - y.length;
+}
+
+/** Your cards on the line to `card`, the card included. */
+function cardsOnLine(rep: Repertoire, card: Card): PositionKey[] {
+  const keys: PositionKey[] = [];
+  let key = START;
+  for (const m of card.path) {
+    if (sideToMove(key) === card.side && rep.cards.has(key)) keys.push(key);
+    key = playFromKey(key, m.uci)!.to;
+  }
+  return [...keys, card.key];
 }
 
 /** Each item is a line from the start, its steps of yours the repertoire's cards. */
@@ -151,8 +194,8 @@ function inRepertoireOrder(items: readonly Item[]): boolean {
 const asked = (item: Item) => item.steps.filter((st) => st.mine && st.mode !== 'auto');
 
 describe('buildSession properties', () => {
-  it('the generated cases have due reviews, learning cards, new lessons, cut lessons and lessons that wait', () => {
-    const seen = { reviews: 0, intros: 0, cut: 0, waited: 0, learning: 0 };
+  it('the generated cases reach every kind of card and item the properties below check', () => {
+    const seen = { reviews: 0, intros: 0, cut: 0, waited: 0, learning: 0, reviewDue: 0, relearning: 0, check: 0, learningItems: 0, partly: 0, capped: 0 };
     fc.assert(
       fc.property(caseArb, (c) => {
         const items = session(c);
@@ -173,14 +216,30 @@ describe('buildSession properties', () => {
         if (waited) seen.waited++;
         const learning = [...c.states.values()].some((st) => st.fsrs?.state === State.Learning || st.fsrs?.state === State.Relearning);
         if (learning) seen.learning++;
+        const inRep = [...c.rep.cards.keys()].flatMap((k) => (c.states.has(k) ? [c.states.get(k)!] : []));
+        if (inRep.some((st) => st.fsrs?.state === State.Review && isDue(st, c.now, c.s))) seen.reviewDue++;
+        if (inRep.some((st) => st.fsrs?.state === State.Relearning)) seen.relearning++;
+        if (items.some((i) => i.steps.some((st) => st.mode === 'check'))) seen.check++;
+        if (learningItems(c.rep, c.states, c.s, c.now, new Set()).length > 0) seen.learningItems++;
+        const partly = intros.some((i) => c.lessons.find((l) => l.id === i.lessonId)!.cards.some((k) => c.states.has(k)));
+        if (partly) seen.partly++;
+        if (items.filter((i) => i.kind === 'review').flatMap((i) => i.steps.filter((st) => st.mode === 'due')).length === c.s.sessionSize) {
+          seen.capped++;
+        }
       }),
       { numRuns: 100 },
     );
     expect(seen.reviews).toBeGreaterThan(20);
     expect(seen.intros).toBeGreaterThan(20);
     expect(seen.learning).toBeGreaterThan(20);
-    expect(seen.cut).toBeGreaterThan(5);
+    expect(seen.cut).toBeGreaterThan(3);
     expect(seen.waited).toBeGreaterThan(5);
+    expect(seen.reviewDue).toBeGreaterThan(10);
+    expect(seen.relearning).toBeGreaterThan(10);
+    expect(seen.check).toBeGreaterThan(2);
+    expect(seen.learningItems).toBeGreaterThan(5);
+    expect(seen.partly).toBeGreaterThan(5);
+    expect(seen.capped).toBeGreaterThan(5);
   });
 
   it('lists reviews, then lesson intros, then each intro again as a quiz', () => {
@@ -200,14 +259,20 @@ describe('buildSession properties', () => {
     );
   });
 
-  it('asks at most sessionSize due positions, each once, and as many as are due', () => {
+  it('asks the sessionSize most reached due positions, each once', () => {
     fc.assert(
       fc.property(caseArb, (c) => {
         const reviews = session(c).filter((i) => i.kind === 'review');
         expect(inRepertoireOrder(reviews)).toBe(true);
         const due = reviews.flatMap((i) => i.steps.filter((st) => st.mode === 'due').map((st) => st.key));
-        const dueCards = [...c.rep.cards.keys()].filter((k) => c.states.has(k) && isDue(c.states.get(k)!, c.now, c.s));
-        expect(due.length).toBe(Math.min(c.s.sessionSize, dueCards.length));
+        // The most reached due cards, ties in repertoire order (DIRECTIVES 1.9 §5.3).
+        const expected = [...c.rep.cards.values()]
+          .filter((card) => c.states.has(card.key) && isDue(c.states.get(card.key)!, c.now, c.s))
+          .sort((a, b) => b.reach - a.reach || compareCards(a, b))
+          .slice(0, c.s.sessionSize)
+          .map((card) => card.key);
+        expect(new Set(due)).toEqual(new Set(expected));
+        expect(due.length).toBe(expected.length);
         // A position counts once (§5.1): no card is asked twice, as due or as check.
         const keys = reviews.flatMap((i) => asked(i).map((st) => st.key));
         expect(new Set(keys).size).toBe(keys.length);
@@ -274,14 +339,49 @@ describe('buildSession properties', () => {
     );
   });
 
-  it('is deterministic: the same inputs give the same session, whatever the order of the states map', () => {
+  it('is deterministic: the same inputs give the same session, whatever the order of the cards and states maps', () => {
     fc.assert(
-      fc.property(caseArb, (c) => {
-        const reversed = new Map([...c.states].reverse());
-        expect(buildSession(c.rep, c.lessons, reversed, c.log, c.s, c.now, c.dayStart)).toEqual(session(c));
+      fc.property(caseArb, fc.integer({ min: 1, max: 1_000_000 }), (c, seed) => {
+        const shuffled = (keys: Iterable<PositionKey>) => [...keys].sort((a, b) => mix(a, seed) - mix(b, seed) || compare(a, b));
+        const rep: Repertoire = { ...c.rep, cards: new Map(shuffled(c.rep.cards.keys()).map((k) => [k, c.rep.cards.get(k)!])) };
+        const states = new Map(shuffled(c.states.keys()).map((k) => [k, c.states.get(k)!]));
+        expect(buildSession(rep, c.lessons, states, c.log, c.s, c.now, c.dayStart)).toEqual(session(c));
+        expect(learningItems(rep, states, c.s, c.now, new Set())).toEqual(learningItems(c.rep, c.states, c.s, c.now, new Set()));
         expect(session(c)).toEqual(session(c));
       }),
       { numRuns: 50 },
+    );
+  });
+
+  it('stops at the first lesson that is neither introduced nor waiting and does not fit what is left', () => {
+    fc.assert(
+      fc.property(caseArb, (c) => {
+        const intros = session(c).filter((i) => i.kind === 'lesson-intro');
+        const fresh = new Map(intros.map((i) => [i.lessonId!, i.steps.filter((st) => st.mode === 'new').map((st) => st.key)]));
+        const known = new Set(c.states.keys());
+        let left = newCardsLeft(c.log, c.s, c.now);
+        let stopped = false;
+        for (const lesson of c.lessons) {
+          const taken = fresh.get(lesson.id);
+          if (taken) {
+            // Nothing is taken after the lesson that ended the day's new material.
+            expect(stopped).toBe(false);
+            for (const k of taken) known.add(k);
+            left -= taken.length;
+            continue;
+          }
+          if (stopped) continue;
+          const owed = lesson.cards.filter((k) => !known.has(k));
+          if (owed.length === 0) continue;
+          const waiting = cardsOnLine(c.rep, c.rep.cards.get(owed.at(-1)!)!).some((k) => !owed.includes(k) && !known.has(k));
+          if (waiting) continue;
+          // The first lesson left out that is neither introduced nor waiting does not fit.
+          expect(left === 0 || owed.length > left).toBe(true);
+          stopped = true;
+        }
+        expect(left).toBeGreaterThanOrEqual(0);
+      }),
+      { numRuns: 100 },
     );
   });
 });

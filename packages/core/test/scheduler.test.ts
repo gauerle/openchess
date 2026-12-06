@@ -5,6 +5,7 @@ import {
   appendEntry,
   applyEntry,
   isDue,
+  localDayStart,
   positionKey,
   recall,
   replay,
@@ -121,6 +122,18 @@ describe('scheduler', () => {
         expect(() => isDue({ key, introducedAt: t0 }, t0, s)).toThrow(RangeError);
       }
       expect(() => replay([intro(t0)], { retention: 0.9, dayStartOffset: DAY - 1 })).not.toThrow();
+      for (const dayStartOffset of [-1, DAY, Number.NaN]) expect(() => localDayStart(t0, dayStartOffset)).toThrow(RangeError);
+    });
+
+    test('localDayStart is the start of the local day holding now', () => {
+      const offset = 7 * HOUR;
+      // 07:00 UTC opens the day; until then it is still the day before.
+      expect(localDayStart(day0 + 7 * HOUR, offset)).toBe(day0 + 7 * HOUR);
+      expect(localDayStart(day0 + 12 * HOUR, offset)).toBe(day0 + 7 * HOUR);
+      expect(localDayStart(day0 + 7 * HOUR - 1, offset)).toBe(day0 - DAY + 7 * HOUR);
+      expect(localDayStart(day0 + DAY + 6 * HOUR, offset)).toBe(day0 + 7 * HOUR);
+      expect(localDayStart(day0, 0)).toBe(day0);
+      expect(localDayStart(day0 + DAY - 1, 0)).toBe(day0);
     });
   });
 

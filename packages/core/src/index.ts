@@ -47,6 +47,7 @@ export {
   appendEntry,
   applyEntry,
   isDue,
+  localDayStart,
   recall,
   replay,
   type CardState,
@@ -70,4 +71,4 @@ export {
   type RunnerState,
   type StepMode,
 } from './runner';
-export { buildSession, learningItems, type SessionSettings } from './session';
+export { buildSession, learningItems, newCardsLeft, type SessionSettings } from './session';

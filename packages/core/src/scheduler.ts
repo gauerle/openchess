@@ -152,9 +152,19 @@ export function appendEntry(
   return replay([...log, e], s);
 }
 
+/**
+ * The start of the local day holding `now` (DIRECTIVES 1.7 §5.2): the last moment at or before
+ * `now` that is `dayStartOffset` after a UTC midnight. Throws a `RangeError` unless
+ * `dayStartOffset` is in [0, 1 day).
+ */
+export function localDayStart(now: number, dayStartOffset: number): number {
+  checkSettings({ retention: DEFAULT_RETENTION, dayStartOffset });
+  return Math.floor((now - dayStartOffset) / DAY_MS) * DAY_MS + dayStartOffset;
+}
+
 /** The start of the next local day after `now` (the end of the local day holding `now`). */
 function endOfLocalDay(now: number, offset: number): number {
-  return Math.floor((now - offset) / DAY_MS) * DAY_MS + offset + DAY_MS;
+  return localDayStart(now, offset) + DAY_MS;
 }
 
 /**
