@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.12 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.13 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.13:** after the explanation-sources spike: lines built from game data (common mistake, good alternative, when, their mistake) come in Phase 3; studies whose authors opt in through a licence line in the study, approved in a list in the repository, come in Phase 5; Wikipedia and public-domain books are not planned (§6, §13) (founder, 2026-12-06).
 
 **Changes in 1.12:** Wikibooks in the drill: a lesson shows the page of the move it teaches; a review shows explanations only after a miss, once the item ends, for your move and the move you played; excerpts are short (first sentences) with a link to the rest, credited as shortened; 2,680 pages counted (§6) (founder, 2026-12-06).
 
@@ -198,7 +200,7 @@ No AI-written notes (D5). Sources, in order:
 | **Wikibooks "Chess Opening Theory"** (2,680 pages, 2,670 of them one per move order, 2,667 positions; counted 2026-12-06) | Main public explanation source, mapped to positions | CC BY-SA 4.0 |
 | **The user's own Lichess studies and PGNs** | Imported privately; comments shown only to that user, matched to positions | Fetched by the user's browser; never republished |
 | **Chessbook PGN exports** | Imported privately as a starting repertoire, with any comments | User uploads their own file; never shared |
-| **Studies whose authors opt in** (later) | Shown publicly with credit | Author's explicit consent |
+| **Studies whose authors opt in** (Phase 5) | Shown publicly with credit | Author's explicit consent: a licence line in the study (e.g. CC BY-SA 4.0), accepted only from a list in the repository the founder approves |
 | **Lichess broadcast annotations** (later) | Public, credited | CC BY-SA; confirm the annotations are covered |
 | **Community comments, pins and votes** (later, public version) | Public | Our own terms; needs moderation |
 
@@ -298,9 +300,9 @@ Every suggestion shows a short reason ("Played by 41% at 1600, engine +0.2").
 | 0. Foundations | Repository, licence, `core` skeleton with tests, position keys, ECO tree loaded |
 | 1. Small bundle | First small bundle from the pipeline (one month, one band, one time control) |
 | 2. Drill | Repertoire from ECO + bundle; drill screen; grades; learning steps; Wikibooks excerpts → **Milestone 0: daily use starts** |
-| 3. Queue | Priority score, compression, limits, accuracy check, reasons shown (session items are in Phase 2) |
+| 3. Queue | Priority score, compression, limits, accuracy check, reasons shown (session items are in Phase 2); lines from game data in the drill: common mistake, good alternative, when, their mistake (spike-explanation-sources, ES-Q1/Q2) |
 | 4. Your games | Lichess/Chess.com import, deviations, openings report, boost |
-| 5. Explanations | Private study/PGN/Chessbook import; Wikibooks mapping improvements |
+| 5. Explanations | Private study/PGN/Chessbook import; Wikibooks mapping improvements; studies whose authors opt in (licence line + approved list) |
 | 6. Full data | Bundles for all rating bands and time controls; "my move" preference |
 | 7. Interference | Similarity score, spacing, flags; simulator comparisons |
 | 8. Tuning | Founder's review logs used to tune defaults |

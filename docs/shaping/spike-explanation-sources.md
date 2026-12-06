@@ -80,3 +80,12 @@ Repertoires at the plan's defaults (coverage 1 in 100, minGames 50, depth 12, ad
 3. Books: whether the Blue Book's coverage (notes at 8 / 1 / 1 cards) is worth about 1–2 days of conversion, and which countries count for public domain.
 4. Opt-in studies: option A or B, and when.
 5. Reviewed writing: whether to reopen D5 at all (this spike does not recommend either way).
+
+## Decision (founder, 2026-12-06)
+
+- **Lines from game data** (ES-Q1/Q2: common mistake, good alternative, when, their mistake, at the thresholds above) come in **Phase 3**, after Milestone 0.
+- **Studies whose authors opt in** come in **Phase 5**, by option A: a licence line in the study, accepted only from a list in the repository that the founder approves.
+- **Wikipedia** and **public-domain books** are not planned.
+- **D5 stays closed**: no reviewed machine drafts.
+
+`DIRECTIVES.md` §6 and §13 updated (1.13).
