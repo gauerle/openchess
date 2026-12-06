@@ -5,6 +5,7 @@ import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
 import { sideFromQuery, useHashRoute } from './routes';
 import { errorMessage } from './ui/error-message';
+import { Drill } from './ui/Drill';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ErrorMessage } from './ui/ErrorMessage';
 import { Home } from './ui/Home';
@@ -60,8 +61,10 @@ export function App() {
               <Openings data={app.data} eco={app.eco} go={go} />
             ) : route === '/repertoire' ? (
               <Repertoire data={app.data} eco={app.eco} side={sideFromQuery(query)} go={go} />
+            ) : route === '/drill' ? (
+              <Drill data={app.data} eco={app.eco} />
             ) : (
-              <Home data={app.data} />
+              <Home data={app.data} eco={app.eco} />
             ))}
         </main>
       </ErrorBoundary>

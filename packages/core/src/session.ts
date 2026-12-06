@@ -242,3 +242,14 @@ export function learningItems(
     .sort(compareCards)
     .map((card) => ({ kind: 'learning', side: card.side, steps: lineSteps(rep, card, (c) => (c.key === card.key ? 'due' : 'auto')) }));
 }
+
+/**
+ * A retry of a card failed this session (DIRECTIVES §5.1: retried later in the session, not
+ * recorded): the line from the start plays itself up to the card, which is asked (`due`); kind
+ * `retry`, so the runner logs nothing for it. `undefined` when `key` is not a card of `rep`.
+ */
+export function retryItem(rep: Repertoire, key: PositionKey): Item | undefined {
+  const card = rep.cards.get(key);
+  if (card === undefined) return undefined;
+  return { kind: 'retry', side: card.side, steps: lineSteps(rep, card, (c) => (c.key === key ? 'due' : 'auto')) };
+}

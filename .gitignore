@@ -24,3 +24,7 @@ tools/pipeline/cache/
 # Research analysis output (tools/pipeline/research)
 tools/pipeline/research-out/
 tools/pipeline/research-out.log
+
+# Playwright (apps/web)
+apps/web/test-results/
+apps/web/playwright-report/

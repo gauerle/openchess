@@ -1,0 +1,202 @@
+import type { LogEntry, OpeningData, PositionKey } from '@opening-trainer/core';
+import type { Dests, Key } from '@lichess-org/chessground/types';
+import { Chess } from 'chessops/chess';
+import { chessgroundDests } from 'chessops/compat';
+import { parseFen } from 'chessops/fen';
+import { parseSquare } from 'chessops/util';
+import { useMemo, useRef, useState } from 'react';
+import { dayStartOffset, now } from '../clock';
+import { appendLog } from '../data/db';
+import type { EcoData } from '../data/eco';
+import { setAccepted, useRepertoire, type RepertoireView } from '../data/repertoire-store';
+import { useReviewLog } from '../data/review-log';
+import { DrillSession, type DrillView, type Write } from '../drill';
+import { Board } from './Board';
+import { errorMessage } from './error-message';
+import { Summary } from './Summary';
+
+interface DrillProps {
+  data: OpeningData;
+  eco: EcoData;
+}
+
+/** A drill session (DIRECTIVES.md §5.1–5.3), built from the repertoire and the log as they are when it starts. */
+export function Drill({ data, eco }: DrillProps) {
+  const view = useRepertoire(data, eco.graph);
+  const log = useReviewLog(false);
+  if (!view || !log) return <p>Loading your session…</p>;
+  return <DrillScreen view={view} log={log} />;
+}
+
+interface DrillScreenProps {
+  view: RepertoireView;
+  log: LogEntry[];
+}
+
+/** The position's legal moves for chessground (castling also by moving the king onto the rook). */
+function legalDests(fen: PositionKey): Dests {
+  const setup = parseFen(fen);
+  const pos = setup.isOk ? Chess.fromSetup(setup.value) : undefined;
+  return pos?.isOk ? (chessgroundDests(pos.value) as Dests) : new Map();
+}
+
+/** The UCI of a board move; a pawn reaching the last rank becomes a queen. */
+function uciOf(fen: PositionKey, orig: Key, dest: Key): string {
+  const setup = parseFen(fen);
+  const from = parseSquare(orig);
+  const piece = setup.isOk && from !== undefined ? setup.value.board.get(from) : undefined;
+  const promotes = piece?.role === 'pawn' && (dest[1] === '8' || dest[1] === '1');
+  return `${orig}${dest}${promotes ? 'q' : ''}`;
+}
+
+async function perform(write: Write): Promise<void> {
+  if (write.kind === 'log') await appendLog(write.entry);
+  else await setAccepted(write.key, write.moves, 'introduced', write.ts);
+}
+
+function DrillScreen({ view, log }: DrillScreenProps) {
+  const [session] = useState(
+    () =>
+      new DrillSession(
+        {
+          data: view.data,
+          rep: view.rep,
+          lessons: view.lessons,
+          picks: view.picks,
+          accepted: view.accepted,
+          settings: view.settings,
+          log,
+          dayStartOffset: dayStartOffset(),
+        },
+        now(),
+      ),
+  );
+  const [, setTick] = useState(0);
+  const [saveError, setSaveError] = useState<string>();
+  const pending = useRef(Promise.resolve());
+
+  /** Runs a session call, then performs its writes in order, one after the other. */
+  const run = (call: () => Write[]) => {
+    const writes = call();
+    setTick((t) => t + 1);
+    for (const write of writes) {
+      pending.current = pending.current
+        .then(() => perform(write))
+        .catch((error: unknown) => setSaveError(errorMessage(error)));
+    }
+  };
+
+  const v = session.view;
+  const board = v.board;
+  const dests = useMemo(() => legalDests(board.fen), [board.fen]);
+
+  if (v.status === 'finished' && v.summary) {
+    return (
+      <>
+        {saveError && <SaveError message={saveError} />}
+        <Summary summary={v.summary} />
+      </>
+    );
+  }
+
+  return (
+    <section className="grid gap-6 md:grid-cols-[minmax(0,480px)_1fr]">
+      <div data-testid="board" data-orientation={board.orientation}>
+        <Board
+          fen={board.fen}
+          orientation={board.orientation}
+          lastMove={board.lastMove as [Key, Key] | undefined}
+          arrow={board.arrow as [Key, Key] | undefined}
+          version={board.version}
+          play={{
+            color: v.prompt ? board.orientation : undefined,
+            dests,
+            onMove: (orig, dest) => run(() => session.move(uciOf(board.fen, orig, dest), now())),
+          }}
+        />
+      </div>
+      <div className="space-y-4">
+        <p className="text-sm text-stone-600">{v.left} left</p>
+        {saveError && <SaveError message={saveError} />}
+        <Panel view={v} onSlip={(slip) => run(() => session.answer(slip, now()))} onContinue={() => run(() => session.continue(now()))} />
+      </div>
+    </section>
+  );
+}
+
+interface PanelProps {
+  view: DrillView;
+  onSlip: (slip: boolean) => void;
+  onContinue: () => void;
+}
+
+/** The prompt, the reason panel of an introduction, and the feedback after a move. */
+function Panel({ view, onSlip, onContinue }: PanelProps) {
+  const { prompt, info, slip, reveal, order, lineEnds } = view;
+  return (
+    <>
+      {prompt && (
+        <div
+          data-testid="prompt"
+          data-key={prompt.key}
+          data-mode={prompt.mode}
+          data-seq={prompt.seq}
+          data-uci={prompt.show?.uci}
+          className="space-y-1"
+        >
+          {prompt.show ? (
+            <p className="text-lg font-medium">Play {prompt.show.text}</p>
+          ) : (
+            <p className="text-lg font-medium">{prompt.mode === 'follow-up' ? 'Your move: the one you skipped' : 'Your move'}</p>
+          )}
+          {!prompt.show && <p className="text-stone-700">{prompt.name}</p>}
+        </div>
+      )}
+      {info && (
+        <div className="space-y-1 rounded border border-stone-200 p-3 text-sm">
+          <p className="font-medium">{info.lesson}</p>
+          {info.reach && <p className="text-stone-700">{info.reach}</p>}
+          <p className="text-stone-700">{info.reason}</p>
+        </div>
+      )}
+      {order && (
+        <ul className="space-y-1 text-sm text-stone-700">
+          {order.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {slip && (
+        <div className="space-y-2">
+          <p>{slip.played} is not your move here.</p>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => onSlip(true)} className="rounded border border-stone-300 px-3 py-1 hover:bg-stone-100">
+              Slip — try again
+            </button>
+            <button type="button" onClick={() => onSlip(false)} className="rounded border border-stone-300 px-3 py-1 hover:bg-stone-100">
+              Show my move
+            </button>
+          </div>
+        </div>
+      )}
+      {reveal && <p className="font-medium">Your move here is {reveal.join(' or ')}</p>}
+      {lineEnds && (
+        <div className="space-y-2 rounded border border-stone-200 p-3">
+          <p>{lineEnds.why}</p>
+          {lineEnds.next && <p>{lineEnds.next}</p>}
+          <button type="button" onClick={onContinue} className="rounded bg-amber-700 px-4 py-2 text-white hover:bg-amber-800">
+            Continue
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function SaveError({ message }: { message: string }) {
+  return (
+    <p role="alert" className="text-sm text-red-700">
+      Could not save your answer: {message}
+    </p>
+  );
+}

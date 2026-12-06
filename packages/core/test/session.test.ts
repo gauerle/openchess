@@ -8,6 +8,7 @@ import {
   newCardsLeft,
   keyAfterMoves,
   replay,
+  retryItem,
   splitLessons,
   type AcceptedEntry,
   type Card,
@@ -410,6 +411,20 @@ describe('learningItems', () => {
       [[l(0), 'auto'], [l(2), 'due']],
       [[l(0), 'auto'], [l(2), 'auto'], [l(4), 'auto'], [l(6), 'auto'], [l(8), 'due']],
     ]);
+  });
+});
+
+describe('retryItem', () => {
+  test('a failed card comes back as a one-card retry item', () => {
+    const rep = repertoire(singleLine(long));
+    const item = retryItem(rep, l(4));
+    expect(item && [item.kind, item.side, item.lessonId]).toEqual(['retry', 'white', undefined]);
+    expect(item && modes(item)).toEqual([[l(0), 'auto'], [l(2), 'auto'], [l(4), 'due']]);
+    expect(item?.steps.map((st) => st.uci)).toEqual(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4']);
+  });
+
+  test('a key that is not a card gives no item', () => {
+    expect(retryItem(repertoire(singleLine(long)), l(1))).toBeUndefined();
   });
 });
 

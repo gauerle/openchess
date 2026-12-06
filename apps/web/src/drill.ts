@@ -1,0 +1,566 @@
+import {
+  aboutOneIn,
+  answerSlip,
+  appendEntry,
+  buildSession,
+  currentPrompt,
+  formatEval,
+  isDue,
+  isSound,
+  learningItems,
+  localDayStart,
+  nameLabel,
+  newCardsLeft,
+  orderResult,
+  playFromKey,
+  playMove,
+  positionKey,
+  practicalEstimate,
+  practicalModelFor,
+  reasonText,
+  replay,
+  retryItem,
+  startItem,
+  terminalEvaluation,
+  type AcceptedEntry,
+  type Card,
+  type CardState,
+  type Effect,
+  type Item,
+  type Lesson,
+  type LogEntry,
+  type OpeningData,
+  type OrderResult,
+  type Pick,
+  type PositionKey,
+  type Repertoire,
+  type RunnerState,
+  type SessionSettings,
+  type Side,
+  type StepMode,
+} from '@opening-trainer/core';
+import { Chess } from 'chessops/chess';
+import { repertoireSettings, type Settings } from './data/settings';
+
+/*
+ * The drill controller (breadboard N9): runs a session's items through core's runner, keeps the
+ * card states equal to a replay of the log, and says what to write. Pure apart from the time,
+ * which every call takes as `now`; the Drill screen performs the writes, in order.
+ */
+
+const START = positionKey(Chess.default());
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** How far ahead `nextDueAt` looks, in local days. */
+const MAX_DAYS = 36_600;
+const FROM_GAME_DATA = '(from game data)';
+
+/** The settings for core's scheduler and session builder, with this session's day-start offset. */
+export function sessionSettings(settings: Settings, dayStartOffset: number): SessionSettings {
+  return {
+    newPerDay: settings.newPerDay,
+    sessionSize: settings.sessionSize,
+    retention: settings.retention,
+    dayStartOffset,
+  };
+}
+
+/** Home's counts at `now`: cards of the repertoire due now, and new cards left today. */
+export function todayCounts(
+  rep: Repertoire,
+  log: readonly LogEntry[],
+  s: SessionSettings,
+  now: number,
+): { due: number; newLeft: number } {
+  const states = replay(log, s);
+  let due = 0;
+  for (const key of rep.cards.keys()) {
+    const state = states.get(key);
+    if (state !== undefined && isDue(state, now, s)) due++;
+  }
+  return { due, newLeft: newCardsLeft(log, s, now) };
+}
+
+/**
+ * The first moment at or after `now` at which the card is due: `now` when it is due already; a
+ * card in a learning step at its step's end; a card in review at the start of the first local day
+ * by whose end its recall falls below the target (DIRECTIVES.md 1.7 §5.2). `undefined` when that
+ * is more than 100 years away.
+ */
+export function nextDueAt(state: CardState, now: number, s: SessionSettings): number | undefined {
+  if (isDue(state, now, s)) return now;
+  const due = state.fsrs?.due.getTime();
+  let day = localDayStart(now, s.dayStartOffset) + DAY;
+  for (let k = 0; k < MAX_DAYS; k++, day += DAY) {
+    if (due !== undefined && due > now && due < day && isDue(state, due, s)) return due;
+    if (isDue(state, day, s)) return day;
+  }
+  return undefined;
+}
+
+/** "Next card due in 7 min" (minutes under an hour, hours under two days, then days); "now" when due. */
+export function dueInText(ms: number): string {
+  if (ms <= 0) return 'Next card due now';
+  const minutes = Math.ceil(ms / MINUTE);
+  if (minutes < 60) return `Next card due in ${minutes} min`;
+  if (ms < 48 * HOUR) return `Next card due in ${Math.round(ms / HOUR)} h`;
+  return `Next card due in ${Math.round(ms / DAY)} days`;
+}
+
+/** A move with its number: ply 0 is "1.e4", ply 1 "1…c5". */
+export function moveText(ply: number, san: string): string {
+  return `${Math.floor(ply / 2) + 1}${ply % 2 === 0 ? '.' : '…'}${san}`;
+}
+
+/** A share in [0, 1] as a whole percentage; above 0 but rounding to 0 reads "under 1%". */
+function percent(share: number): string {
+  const rounded = Math.round(share * 100);
+  return rounded === 0 && share > 0 ? 'under 1%' : `${rounded}%`;
+}
+
+/** Half points as written in a score table: 120, 120.5. */
+function points(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function squares(uci: string): [string, string] {
+  return [uci.slice(0, 2), uci.slice(2, 4)];
+}
+
+export type Write =
+  | { kind: 'log'; entry: LogEntry }
+  | { kind: 'accepted'; key: PositionKey; moves: string[]; ts: number };
+
+export interface DrillInput {
+  data: OpeningData;
+  rep: Repertoire;
+  lessons: readonly Lesson[];
+  picks: readonly Pick[];
+  accepted: ReadonlyMap<PositionKey, AcceptedEntry>;
+  settings: Settings;
+  /** The review log as stored when the session starts. */
+  log: readonly LogEntry[];
+  /** `dayStartOffset()` read once for this session. */
+  dayStartOffset: number;
+}
+
+export interface BoardView {
+  fen: PositionKey;
+  orientation: Side;
+  lastMove?: [string, string];
+  /** The move to show with an arrow (an introduction, or a revealed answer). */
+  arrow?: [string, string];
+  /** Changes on every move you make, so a move that was not taken is undone on the board. */
+  version: number;
+}
+
+export interface PromptView {
+  /** Counts prompts in the session. */
+  seq: number;
+  key: PositionKey;
+  mode: StepMode | 'follow-up';
+  /** The card's label: the deepest ECO name before your move (DIRECTIVES.md 1.10 §5.3). */
+  name: string;
+  /** Introductions: the move to play, with its number. */
+  show?: { uci: string; text: string };
+}
+
+/** The reason panel of an introduction. */
+export interface NewInfo {
+  lesson: string;
+  reach: string;
+  reason: string;
+}
+
+export interface Summary {
+  /** Cards graded this session that were introduced before it. */
+  reviewed: number;
+  /** Cards introduced this session. */
+  learned: number;
+  /** Cards graded Again this session. */
+  failed: number;
+  nextDue?: string;
+}
+
+export interface DrillView {
+  status: 'running' | 'line-ends' | 'finished';
+  board: BoardView;
+  /** Waiting for your move on the board. */
+  prompt?: PromptView;
+  info?: NewInfo;
+  /** Waiting for "Slip — try again" or "Show my move" after the move `played` (SAN). */
+  slip?: { played: string };
+  /** The accepted moves (SAN), after a miss. */
+  reveal?: string[];
+  /** The move-order lines (DIRECTIVES.md §5.1), each ending "(from game data)". */
+  order?: string[];
+  /** Why a lesson's line ends, and the next lesson in order. */
+  lineEnds?: { why: string; next?: string };
+  /** Asked cards left in the session (learning-step cards still to come are not counted). */
+  left: number;
+  summary?: Summary;
+}
+
+export class DrillSession {
+  private readonly input: DrillInput;
+  private readonly s: SessionSettings;
+  private log: LogEntry[];
+  private states: Map<PositionKey, CardState>;
+  private readonly entries: LogEntry[] = [];
+  private readonly items: Item[];
+  private readonly retries: Item[] = [];
+  /** Cards whose failed retry was queued again (at most once per session). */
+  private readonly requeued = new Set<PositionKey>();
+  private item?: Item;
+  private runner?: RunnerState;
+  private status: DrillView['status'] = 'running';
+  private board: BoardView = { fen: START, orientation: 'white', version: 0 };
+  private prompt?: PromptView;
+  private info?: NewInfo;
+  private reveal?: string[];
+  private order?: string[];
+  private lineEnds?: { why: string; next?: string };
+  private summary?: Summary;
+  private seq = 0;
+
+  /** Builds the session at `now` (DIRECTIVES.md §5.3) and starts its first item. */
+  constructor(input: DrillInput, now: number) {
+    this.input = input;
+    this.s = sessionSettings(input.settings, input.dayStartOffset);
+    this.log = [...input.log];
+    this.states = replay(this.log, this.s);
+    const dayStart = localDayStart(now, this.s.dayStartOffset);
+    this.items = buildSession(input.rep, input.lessons, this.states, this.log, this.s, now, dayStart);
+    this.nextItem(now, []);
+  }
+
+  get view(): DrillView {
+    const r = this.runner;
+    const waiting = this.status === 'running' && r !== undefined && !r.awaitingAnswer;
+    const view: DrillView = { status: this.status, board: this.board, left: this.left() };
+    if (waiting && this.prompt) view.prompt = this.prompt;
+    if (this.status === 'running' && this.info) view.info = this.info;
+    if (this.status === 'running' && r?.awaitingAnswer && r.missed !== undefined) {
+      const at = currentPrompt(r)?.key;
+      view.slip = { played: (at && playFromKey(at, r.missed)?.san) ?? r.missed };
+    }
+    if (this.reveal) view.reveal = this.reveal;
+    if (this.order) view.order = this.order;
+    if (this.lineEnds) view.lineEnds = this.lineEnds;
+    if (this.summary) view.summary = this.summary;
+    return view;
+  }
+
+  /** The states after every entry so far (equal to a replay of the log). */
+  get cardStates(): ReadonlyMap<PositionKey, CardState> {
+    return this.states;
+  }
+
+  /** Your move on the board (UCI, either castling form). Returns what to write, in order. */
+  move(played: string, now: number): Write[] {
+    const r = this.runner;
+    const prompt = r && currentPrompt(r);
+    if (this.status !== 'running' || !r || !prompt || r.awaitingAnswer) return this.undo();
+    const move = playFromKey(prompt.key, played);
+    if (!move) return this.undo();
+    const result = playMove(r, move.uci, now, this.orderFor(r, move.uci));
+    // No effects: the move was not taken.
+    if (result.effects.length === 0) return this.undo();
+    this.clearFeedback();
+    this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci), version: this.board.version + 1 };
+    delete this.board.arrow;
+    const index = r.index;
+    this.runner = result.state;
+    return this.apply(result.effects, now, index);
+  }
+
+  /** Your answer to the slip offer: `true` for "Slip — try again", `false` for "Show my move". */
+  answer(slip: boolean, now: number): Write[] {
+    const r = this.runner;
+    if (this.status !== 'running' || !r) return [];
+    const result = answerSlip(r, slip, now);
+    if (result.effects.length === 0) return [];
+    // The move-order facts stay with the answer (DIRECTIVES.md §5.1: shown in both cases).
+    delete this.reveal;
+    this.runner = result.state;
+    return this.apply(result.effects, now, r.index);
+  }
+
+  /** On from the "Line ends" panel to the next item. */
+  continue(now: number): Write[] {
+    if (this.status !== 'line-ends') return [];
+    this.status = 'running';
+    delete this.lineEnds;
+    const writes: Write[] = [];
+    this.nextItem(now, writes);
+    return writes;
+  }
+
+  private undo(): Write[] {
+    this.board = { ...this.board, version: this.board.version + 1 };
+    return [];
+  }
+
+  private clearFeedback(): void {
+    delete this.reveal;
+    delete this.order;
+  }
+
+  /**
+   * The move-order check for `played`, a move that is not accepted at a `due` or `check` prompt
+   * (DIRECTIVES.md §5.1). Sound from the bundle's evaluations: the position's own (after the
+   * engine's best move) and the one after `played`; with either missing, not sound.
+   */
+  private orderFor(r: RunnerState, played: string): OrderResult | undefined {
+    const step = r.item.steps[r.index];
+    const prompt = currentPrompt(r);
+    if (!step || !prompt || r.revealed || r.followUp || r.awaitingAnswer) return undefined;
+    if (prompt.mode !== 'due' && prompt.mode !== 'check') return undefined;
+    if (step.accepted.includes(played)) return undefined;
+    const result = orderResult(this.input.data, r.item.steps, r.index, played, false);
+    const best = this.input.data.positions.get(prompt.key)?.evaluation;
+    const after = this.input.data.positions.get(result.after)?.evaluation;
+    return { ...result, sound: best !== undefined && after !== undefined && isSound(best, after, r.item.side) };
+  }
+
+  /** Handles a runner call's effects in order; `index` is the step the call was made at. */
+  private apply(effects: readonly Effect[], now: number, index: number): Write[] {
+    const writes: Write[] = [];
+    for (const effect of effects) this.effect(effect, now, index, writes);
+    return writes;
+  }
+
+  private effect(effect: Effect, now: number, index: number, writes: Write[]): void {
+    switch (effect.kind) {
+      case 'auto': {
+        const move = playFromKey(this.board.fen, effect.uci);
+        if (!move) throw new Error(`the move ${effect.uci} does not play from the board`);
+        this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci) };
+        delete this.board.arrow;
+        return;
+      }
+      case 'line':
+        this.board = { ...this.board, fen: effect.key };
+        delete this.board.arrow;
+        return;
+      case 'prompt': {
+        if (this.board.fen !== effect.key) this.board = { ...this.board, fen: effect.key };
+        const step = this.runner?.item.steps[this.runner.index];
+        const card = step && this.input.rep.cards.get(step.key);
+        this.prompt = { seq: ++this.seq, key: effect.key, mode: effect.mode, name: nameLabel(card?.name ?? '') };
+        delete this.info;
+        return;
+      }
+      case 'show': {
+        const at = this.item?.steps.findIndex((st) => st.key === effect.key) ?? -1;
+        const move = playFromKey(effect.key, effect.uci);
+        if (this.prompt && move) this.prompt = { ...this.prompt, show: { uci: move.uci, text: moveText(at, move.san) } };
+        this.board = { ...this.board, arrow: squares(effect.uci) };
+        this.info = this.newInfo(effect.key);
+        return;
+      }
+      case 'ask-slip':
+        // The board keeps your move until the answer.
+        return;
+      case 'reveal': {
+        this.board = { ...this.board, fen: effect.key, arrow: squares(effect.accepted[0] ?? '') };
+        delete this.board.lastMove;
+        this.reveal = effect.accepted.map((uci) => playFromKey(effect.key, uci)?.san ?? uci);
+        return;
+      }
+      case 'order':
+        this.order = this.orderLines(effect, index);
+        return;
+      case 'log':
+        this.record(effect.entry, writes);
+        return;
+      case 'retry-later':
+        this.queueRetry(effect.key);
+        return;
+      case 'done':
+        this.finishItem(now, writes);
+        return;
+    }
+  }
+
+  /** States first (`appendEntry`, equal to a full replay), then the writes: the entry, and an introduction's accepted moves. */
+  private record(entry: LogEntry, writes: Write[]): void {
+    this.states = appendEntry(this.states, this.log, entry, this.s);
+    this.log.push(entry);
+    this.entries.push(entry);
+    writes.push({ kind: 'log', entry });
+    if (entry.grade === null && entry.flags.includes('introduced')) {
+      const step = this.item?.steps.find((st) => st.key === entry.cardKey);
+      // A move you chose yourself (source `edited`) stays your choice.
+      if (step && this.input.accepted.get(entry.cardKey)?.source !== 'edited') {
+        writes.push({ kind: 'accepted', key: entry.cardKey, moves: [...step.accepted], ts: entry.ts });
+      }
+    }
+  }
+
+  /**
+   * A failed card comes back after the session's items, not recorded. A card failed in a retry
+   * item is queued again at most once per session, so a session can't loop.
+   */
+  private queueRetry(key: PositionKey): void {
+    if (this.retries.some((item) => item.steps.at(-1)?.key === key)) return;
+    if (this.item?.kind === 'retry') {
+      if (this.requeued.has(key)) return;
+      this.requeued.add(key);
+    }
+    const item = retryItem(this.input.rep, key);
+    if (item) this.retries.push(item);
+  }
+
+  private finishItem(now: number, writes: Write[]): void {
+    const ends = this.item?.kind === 'lesson-intro' ? this.lessonEnd(this.item) : undefined;
+    if (ends) {
+      this.status = 'line-ends';
+      this.lineEnds = ends;
+      delete this.prompt;
+      delete this.info;
+      return;
+    }
+    this.nextItem(now, writes);
+  }
+
+  /**
+   * The next item: the session's items in order, then retries, then rounds of learning-step cards
+   * due now (`learningItems`, called again after each round until none is due). Ends the session
+   * when there is none.
+   */
+  private nextItem(now: number, writes: Write[]): void {
+    let item = this.items.shift() ?? this.retries.shift();
+    if (!item) {
+      this.items.push(...learningItems(this.input.rep, this.states, this.s, now, this.pendingKeys()));
+      item = this.items.shift();
+    }
+    delete this.prompt;
+    delete this.info;
+    if (!item) {
+      this.finish(now);
+      return;
+    }
+    this.item = item;
+    this.board = { fen: START, orientation: item.side, version: this.board.version + 1 };
+    const result = startItem(item, now);
+    this.runner = result.state;
+    for (const effect of result.effects) this.effect(effect, now, 0, writes);
+  }
+
+  /** The cards still waiting in the session (items and retries not yet run). */
+  private pendingKeys(): Set<PositionKey> {
+    const keys = new Set<PositionKey>();
+    for (const item of [...this.items, ...this.retries]) {
+      for (const st of item.steps) if (st.mine && st.mode !== 'auto') keys.add(st.key);
+    }
+    return keys;
+  }
+
+  private finish(now: number): void {
+    this.status = 'finished';
+    delete this.runner;
+    const introduced = new Set(
+      this.entries.filter((e) => e.grade === null && e.flags.includes('introduced')).map((e) => e.cardKey),
+    );
+    const graded = this.entries.filter((e) => e.grade !== null);
+    let next: number | undefined;
+    for (const key of this.input.rep.cards.keys()) {
+      const state = this.states.get(key);
+      const at = state && nextDueAt(state, now, this.s);
+      if (at !== undefined && (next === undefined || at < next)) next = at;
+    }
+    this.summary = {
+      reviewed: new Set(graded.filter((e) => !introduced.has(e.cardKey)).map((e) => e.cardKey)).size,
+      learned: introduced.size,
+      failed: new Set(graded.filter((e) => e.grade === 'again').map((e) => e.cardKey)).size,
+      ...(next !== undefined ? { nextDue: dueInText(next - now) } : {}),
+    };
+  }
+
+  private left(): number {
+    if (this.status === 'finished') return 0;
+    const asked = (steps: Item['steps']) => steps.filter((st) => st.mine && st.mode !== 'auto').length;
+    let n = 0;
+    if (this.status === 'running' && this.item && this.runner) n += asked(this.item.steps.slice(this.runner.index));
+    for (const item of [...this.items, ...this.retries]) n += asked(item.steps);
+    return n;
+  }
+
+  private newInfo(key: PositionKey): NewInfo | undefined {
+    const card = this.input.rep.cards.get(key);
+    if (!card) return undefined;
+    const lesson = this.input.lessons.find((l) => l.id === this.item?.lessonId);
+    return {
+      lesson: nameLabel(lesson?.name ?? card.name),
+      reach: card.reach > 0 ? `Reached in ${aboutOneIn(card.reach)} ${FROM_GAME_DATA}` : '',
+      reason: reasonText(card.reason, this.input.data.meta, this.input.picks),
+    };
+  }
+
+  /**
+   * One line per reply after `effect.played` (share at your level, back in your line or not),
+   * then the engine evaluation of both orders, all from game data (DIRECTIVES.md §5.1).
+   */
+  private orderLines(effect: Extract<Effect, { kind: 'order' }>, index: number): string[] {
+    const lines = effect.replies.map(
+      (r) =>
+        `After ${moveText(index + 1, r.san)} (${percent(r.share)} at your level) ${
+          r.backInLine ? 'you are back in your line' : 'the game leaves your line'
+        } ${FROM_GAME_DATA}`,
+    );
+    const step = this.item?.steps[index];
+    if (step) {
+      const evals = [effect.played, step.uci].flatMap((uci) => {
+        const move = playFromKey(step.key, uci);
+        const e = move && this.input.data.positions.get(move.to)?.evaluation;
+        return move && e ? [`${formatEval(e)} after ${moveText(index, move.san)}`] : [];
+      });
+      if (evals.length > 0) lines.push(`Engine: ${evals.join(', ')} ${FROM_GAME_DATA}`);
+    }
+    return lines;
+  }
+
+  /**
+   * Where the lesson's line ends, when the intro item reached the lesson's last card
+   * (`lesson.cards.at(-1)`; a cut lesson's item ends earlier) and the line stops there: the
+   * advantage stop with the `practicalEstimate` numbers, checkmate, the repertoire depth, or no
+   * reply above your goal. Undefined when the lesson ended at its length and the line goes on.
+   */
+  private lessonEnd(item: Item): { why: string; next?: string } | undefined {
+    const lessons = this.input.lessons;
+    const lesson = lessons.find((l) => l.id === item.lessonId);
+    const last = lesson?.cards.at(-1);
+    if (!lesson || !last || !item.steps.some((st) => st.key === last)) return undefined;
+    const card = this.input.rep.cards.get(last);
+    const why = card && this.stopText(card);
+    if (!why) return undefined;
+    const next = lessons.slice(lessons.indexOf(lesson) + 1).find((l) => l.cards.some((k) => !this.states.has(k)));
+    return next ? { why, next: `Next lesson: ${nameLabel(next.name)}` } : { why };
+  }
+
+  private stopText(card: Card): string | undefined {
+    const { data, rep, settings } = this.input;
+    const tree = rep.sides[card.side];
+    const to = playFromKey(card.key, card.accepted[0] ?? '')?.to;
+    if (to === undefined) return undefined;
+    if (card.stop === 'advantage') {
+      if (terminalEvaluation(to)?.mate !== undefined) return 'Line ends: checkmate';
+      const model = practicalModelFor(data.meta);
+      // Judged where the position entered the tree: after the card of its first parent move.
+      const parent = tree.parents.get(to)?.[0];
+      const ply = (parent ? (rep.cards.get(parent.from)?.ply ?? card.ply) : card.ply) + 1;
+      const reach = tree.reach.get(to) ?? card.reach;
+      const estimate = model && practicalEstimate(data, model, card.side, to, ply, reach, repertoireSettings(settings));
+      if (estimate?.expected === undefined) return 'Line ends: advantage';
+      const games = estimate.games > 0 ? `, ${points(estimate.points)} of ${estimate.games} games` : '';
+      return `Line ends: advantage, about ${Math.round(estimate.expected * 100)}% at your level${games} ${FROM_GAME_DATA}`;
+    }
+    if (card.stop === 'depth') return `Line ends: repertoire depth, ${settings.depth} of your moves`;
+    const goesOn = [...rep.cards.values()].some(
+      (c) => c.side === card.side && tree.parents.get(c.key)?.some((p) => p.from === to),
+    );
+    return goesOn ? undefined : `Line ends: no reply above your goal ${FROM_GAME_DATA}`;
+  }
+}

@@ -41,6 +41,13 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Install the Playwright browser
+        run: pnpm --filter @opening-trainer/web exec playwright install --with-deps chromium
+
+      - name: Smoke test (Playwright)
+        # Builds with base / into apps/web/dist and serves it; the Pages build below overwrites dist.
+        run: pnpm --filter @opening-trainer/web e2e
+
       - name: Build the app
         # The repository is gauerle/openchess, so Pages serves the app under /openchess/.
         run: BASE_PATH=/openchess/ pnpm --filter @opening-trainer/web build

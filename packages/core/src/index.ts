@@ -31,6 +31,7 @@ export {
 } from './practical-eval';
 export {
   buildRepertoire,
+  playFromKey,
   PLY_CAP,
   type AcceptedEntry,
   type Card,
@@ -72,4 +73,4 @@ export {
   type RunnerState,
   type StepMode,
 } from './runner';
-export { buildSession, compareCards, learningItems, newCardsLeft, type SessionSettings } from './session';
+export { buildSession, compareCards, learningItems, newCardsLeft, retryItem, type SessionSettings } from './session';

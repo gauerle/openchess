@@ -14,6 +14,7 @@ import {
   type PositionKey,
   type Repertoire,
   type RepertoireSettings,
+  playFromKey,
 } from '../src/index';
 import { loadBundleData } from './bundle-data';
 import { loadVendoredEco } from './eco-data';
@@ -892,5 +893,28 @@ describe('where a line stops (§4.2)', () => {
       }
     }
     expect(transposed).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('playFromKey', () => {
+  const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -' as PositionKey;
+  const CASTLE = 'r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq -' as PositionKey;
+
+  it('plays a move from a key: standard UCI, SAN and the key after it', () => {
+    expect(playFromKey(START, 'e2e4')).toEqual({
+      uci: 'e2e4',
+      san: 'e4',
+      to: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -',
+    });
+  });
+
+  it('reads king-takes-rook castling as the standard king move', () => {
+    expect(playFromKey(CASTLE, 'e1h1')).toEqual({ uci: 'e1g1', san: 'O-O', to: 'r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq -' });
+    expect(playFromKey(CASTLE, 'e1g1')?.uci).toBe('e1g1');
+  });
+
+  it('gives undefined for an illegal move or an invalid key', () => {
+    expect(playFromKey(START, 'e2e5')).toBeUndefined();
+    expect(playFromKey('not a key' as PositionKey, 'e2e4')).toBeUndefined();
   });
 });

@@ -1,0 +1,448 @@
+import { readFileSync } from 'node:fs';
+import {
+  buildEcoGraph,
+  buildRepertoire,
+  keyAfterMoves,
+  openingDataFromRows,
+  replay,
+  splitLessons,
+  type AcceptedEntry,
+  type CardState,
+  type LogEntry,
+  type MoveRow,
+  type OpeningData,
+  type Pick,
+  type PositionKey,
+  type PositionRow,
+} from '@opening-trainer/core';
+import initSqlJs from 'sql.js';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadBundle } from './data/bundle';
+import { loadEco, type EcoData } from './data/eco';
+import { buildView } from './data/repertoire-store';
+import { defaultSettings, repertoireSettings, type Settings } from './data/settings';
+import {
+  DrillSession,
+  dueInText,
+  moveText,
+  nextDueAt,
+  sessionSettings,
+  todayCounts,
+  type DrillInput,
+  type Write,
+} from './drill';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+/** Local days start at 07:00 UTC (04:00 at UTC−3). */
+const OFFSET = 7 * HOUR;
+const T0 = Date.UTC(2026, 11, 6, 12, 0, 0);
+
+function key(sans: string[]): PositionKey {
+  const result = keyAfterMoves(sans);
+  if (!result.ok) throw new Error(`illegal line ${sans.join(' ')}`);
+  return result.value;
+}
+
+/** Answers every prompt: the shown move for an introduction, else the first accepted move. */
+function answerAll(
+  session: DrillSession,
+  at: () => number,
+  input: DrillInput,
+  writes: Write[] = [],
+  lineEnds: { why: string; next?: string }[] = [],
+): Write[] {
+  for (let i = 0; i < 500; i++) {
+    const view = session.view;
+    if (view.status === 'finished') return writes;
+    if (view.status === 'line-ends') {
+      if (view.lineEnds) lineEnds.push(view.lineEnds);
+      writes.push(...session.continue(at()));
+      continue;
+    }
+    const prompt = view.prompt;
+    if (!prompt) throw new Error('no prompt');
+    const uci = prompt.show?.uci ?? input.rep.cards.get(prompt.key)?.accepted[0];
+    if (!uci) throw new Error(`no move at ${prompt.key}`);
+    const before = prompt.seq;
+    writes.push(...session.move(uci, at()));
+    const after = session.view;
+    if (after.status === 'running' && after.prompt?.seq === before) throw new Error(`the move ${uci} was not taken`);
+  }
+  throw new Error('the session did not end');
+}
+
+const logs = (writes: Write[]): LogEntry[] => writes.flatMap((w) => (w.kind === 'log' ? [w.entry] : []));
+
+describe('formatting', () => {
+  it('numbers moves by ply', () => {
+    expect(moveText(0, 'e4')).toBe('1.e4');
+    expect(moveText(1, 'c5')).toBe('1…c5');
+    expect(moveText(4, 'Bc4')).toBe('3.Bc4');
+  });
+
+  it('says when the next card is due', () => {
+    expect(dueInText(0)).toBe('Next card due now');
+    expect(dueInText(10 * MIN)).toBe('Next card due in 10 min');
+    expect(dueInText(9 * MIN + 1)).toBe('Next card due in 10 min');
+    expect(dueInText(59 * MIN)).toBe('Next card due in 59 min');
+    expect(dueInText(7 * HOUR + 10 * MIN)).toBe('Next card due in 7 h');
+    expect(dueInText(3 * DAY)).toBe('Next card due in 3 days');
+  });
+});
+
+describe('nextDueAt', () => {
+  const s = sessionSettings(defaultSettings, OFFSET);
+  const card = key(['e4']);
+  const intro: LogEntry = { v: 1, ts: T0, cardKey: card, move: 'c7c5', grade: null, assisted: true, flags: ['introduced'], source: 'drill' };
+  const graded = (ts: number, grade: 'good' | 'again'): LogEntry => ({ ...intro, ts, grade, assisted: false, flags: [] });
+  const stateAfter = (log: LogEntry[]): CardState => replay(log, s).get(card)!;
+
+  it('is now for a card never graded', () => {
+    expect(nextDueAt(stateAfter([intro]), T0, s)).toBe(T0);
+  });
+
+  it('is the end of the learning step', () => {
+    // A new card graded Good goes to the 10-minute step.
+    expect(nextDueAt(stateAfter([intro, graded(T0, 'good')]), T0 + MIN, s)).toBe(T0 + 10 * MIN);
+  });
+
+  it('is the start of a local day for a card in review', () => {
+    const log = [intro, graded(T0, 'good'), graded(T0 + 10 * MIN, 'good')];
+    const state = stateAfter(log);
+    const at = nextDueAt(state, T0 + 11 * MIN, s)!;
+    expect((at - OFFSET) % DAY).toBe(0);
+    expect(at).toBeGreaterThan(T0);
+  });
+});
+
+describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
+  const line = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'];
+  const k = (n: number) => key(line.slice(0, n));
+  const afterBc4 = key(['e4', 'e5', 'Bc4']);
+  const offLine = key(['e4', 'e5', 'Bc4', 'Nc6']);
+  const afterNc3 = key(['e4', 'e5', 'Nc3']);
+  const positions: PositionRow[] = [
+    [k(0), 1000, 30, null, 30],
+    [k(1), 1000, 30, null, 30],
+    [k(2), 1000, 40, null, 30],
+    [k(3), 1000, 35, null, 30],
+    [k(4), 1000, 35, null, 30],
+    [k(5), 1000, 30, null, 30],
+    [afterBc4, 1000, 30, null, 30],
+    [offLine, 600, 30, null, 30],
+    [afterNc3, 1000, 25, null, 30],
+  ];
+  const move = (from: PositionKey, uci: string, san: string, to: PositionKey, games: number): MoveRow => [
+    from,
+    uci,
+    san,
+    to,
+    games,
+    Math.round(games * 0.4),
+    Math.round(games * 0.2),
+    games - Math.round(games * 0.4) - Math.round(games * 0.2),
+  ];
+  const moves: MoveRow[] = [
+    move(k(0), 'e2e4', 'e4', k(1), 1000),
+    move(k(1), 'e7e5', 'e5', k(2), 1000),
+    move(k(2), 'g1f3', 'Nf3', k(3), 900),
+    move(k(2), 'f1c4', 'Bc4', afterBc4, 100),
+    move(k(3), 'b8c6', 'Nc6', k(4), 1000),
+    move(k(4), 'f1c4', 'Bc4', k(5), 1000),
+    move(afterBc4, 'b8c6', 'Nc6', offLine, 600),
+    move(afterBc4, 'g8f6', 'Nf6', key(['e4', 'e5', 'Bc4', 'Nf6']), 400),
+    move(afterNc3, 'g8f6', 'Nf6', key(['e4', 'e5', 'Nc3', 'Nf6']), 600),
+    move(afterNc3, 'b8c6', 'Nc6', key(['e4', 'e5', 'Nc3', 'Nc6']), 400),
+  ];
+  // No rating band in the meta: no practical model, so only checkmate stops a line at advantage.
+  const data: OpeningData = openingDataFromRows([['time_control', 'rapid']], positions, moves);
+  const noNames = (() => {
+    const built = buildEcoGraph([]);
+    if (!built.ok) throw new Error('empty ECO graph');
+    return built.value;
+  })();
+  const pick: Pick = { id: 1, side: 'white', eco: 'C50', name: 'Line 1', sans: line };
+  const settings: Settings = defaultSettings;
+
+  function input(log: LogEntry[] = [], accepted = new Map<PositionKey, AcceptedEntry>()): DrillInput {
+    const rep = buildRepertoire(data, noNames, [pick], accepted, repertoireSettings(settings));
+    const lessons = splitLessons(rep, () => undefined, settings.lessonLength);
+    return { data, rep, lessons, picks: [pick], accepted, settings, log, dayStartOffset: OFFSET };
+  }
+
+  it('introduces a lesson move by move, then quizzes it, writing the log and the accepted moves', () => {
+    const inp = input();
+    expect([...inp.rep.cards.keys()]).toEqual([k(0), k(2), k(4)]);
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    const first = session.view;
+    expect(first.prompt).toMatchObject({ key: k(0), mode: 'new', name: 'Starting position', show: { uci: 'e2e4', text: '1.e4' } });
+    // No ECO names here: the lesson is named by its first card, the start position.
+    expect(first.info).toEqual({
+      lesson: 'Starting position',
+      reach: 'Reached in every game (from game data)',
+      reason: 'From the line you picked: Line 1',
+    });
+    expect(first.board).toMatchObject({ fen: k(0), orientation: 'white', arrow: ['e2', 'e4'] });
+    expect(first.left).toBe(6);
+
+    // A move other than the shown one is not taken: nothing is written and the board is put back.
+    expect(session.move('d2d4', ++t)).toEqual([]);
+    expect(session.view.board).toMatchObject({ fen: k(0), version: first.board.version + 1 });
+
+    const writes = session.move('e2e4', ++t);
+    expect(writes).toEqual([
+      { kind: 'log', entry: { v: 1, ts: t, cardKey: k(0), move: 'e2e4', grade: null, assisted: true, flags: ['introduced'], source: 'drill' } },
+      { kind: 'accepted', key: k(0), moves: ['e2e4'], ts: t },
+    ]);
+    // The reply plays itself and the next card is shown.
+    expect(session.view.board).toMatchObject({ fen: k(2), lastMove: ['e7', 'e5'] });
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'new', show: { uci: 'g1f3', text: '2.Nf3' } });
+
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    // The lesson's line ends after 3.Bc4: no reply in the data.
+    expect(session.view).toMatchObject({
+      status: 'line-ends',
+      lineEnds: { why: 'Line ends: no reply above your goal (from game data)' },
+    });
+    expect(session.view.prompt).toBeUndefined();
+    session.continue(++t);
+    expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
+    expect(session.view.prompt?.show).toBeUndefined();
+
+    const quiz = answerAll(session, () => ++t, inp);
+    expect(logs(quiz).map((e) => [e.cardKey, e.grade, e.flags])).toEqual([
+      [k(0), 'good', []],
+      [k(2), 'good', []],
+      [k(4), 'good', []],
+    ]);
+    expect(session.view.summary).toEqual({ reviewed: 0, learned: 3, failed: 0, nextDue: 'Next card due in 10 min' });
+  });
+
+  it('keeps the card states equal to a replay of the log', () => {
+    const inp = input();
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    const log = logs(answerAll(session, () => (t += 3000), inp));
+    expect(session.cardStates).toEqual(replay(log, sessionSettings(settings, OFFSET)));
+  });
+
+  it('keeps a move you chose yourself as your choice when it is introduced', () => {
+    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['g1f3'], source: 'edited' }]]);
+    const inp = input([], accepted);
+    let t = T0;
+    const writes = answerAll(new DrillSession(inp, t), () => ++t, inp);
+    expect(writes.filter((w) => w.kind === 'accepted').map((w) => w.kind === 'accepted' && w.key)).toEqual([k(0), k(4)]);
+  });
+
+  /** A log where all three cards were learned a day ago and are due again at T0 + 10 days. */
+  function learnedLog(): LogEntry[] {
+    const inp = input();
+    let t = T0 - DAY;
+    const first = logs(answerAll(new DrillSession(inp, t), () => ++t, inp));
+    t += 10 * MIN;
+    const second = logs(answerAll(new DrillSession(input(first), t), () => ++t, input(first)));
+    return [...first, ...second];
+  }
+
+  it('a sound other order whose most played reply leads back asks for the move you skipped', () => {
+    const inp = input();
+    let t = T0;
+    const session = new DrillSession(inp, t);
+    // Introduce the lesson, then start the quiz.
+    session.move('e2e4', ++t);
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    session.continue(++t);
+    expect(session.move('e2e4', ++t)).toHaveLength(1);
+    // 2.Bc4 instead of 2.Nf3: sound by the bundle (+0.3 against +0.4 before the move).
+    expect(session.move('f1c4', ++t)).toEqual([]);
+    const view = session.view;
+    expect(view.order).toEqual([
+      'After 2…Nc6 (60% at your level) you are back in your line (from game data)',
+      'After 2…Nf6 (40% at your level) the game leaves your line (from game data)',
+      'Engine: +0.3 after 2.Bc4, +0.4 after 2.Nf3 (from game data)',
+    ]);
+    // 2…Nc6 played itself; the drill asks for the skipped 3.Nf3 off the line.
+    expect(view.board.fen).toBe(offLine);
+    expect(view.prompt).toMatchObject({ key: offLine, mode: 'follow-up' });
+    const writes = session.move('g1f3', ++t);
+    expect(logs(writes).map((e) => [e.cardKey, e.grade, e.flags])).toEqual([[k(2), 'good', ['order']]]);
+    // The quiz item ends at 3.Bc4, which is not graded this time.
+    expect(session.view.status).toBe('finished');
+    expect(session.view.summary).toMatchObject({ learned: 3, failed: 0 });
+  });
+
+  it('a sound other order whose most played reply leaves the line is a soft fail, after the slip offer', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    // 2.Nc3: sound by the bundle (+0.3 against +0.4), but no reply leads back to the line.
+    expect(session.move('b1c3', ++t)).toEqual([]);
+    const lines = [
+      'After 2…Nf6 (60% at your level) the game leaves your line (from game data)',
+      'After 2…Nc6 (40% at your level) the game leaves your line (from game data)',
+      'Engine: +0.3 after 2.Nc3, +0.4 after 2.Nf3 (from game data)',
+    ];
+    expect(session.view).toMatchObject({ order: lines, slip: { played: 'Nc3' } });
+    const writes = session.answer(false, ++t);
+    expect(logs(writes).map((e) => [e.cardKey, e.move, e.grade, e.flags])).toEqual([[k(2), 'b1c3', 'again', []]]);
+    // The facts stay with the answer.
+    expect(session.view).toMatchObject({ order: lines, reveal: ['Nf3'] });
+    session.move('g1f3', ++t);
+    expect(session.view.order).toBeUndefined();
+  });
+
+  it('a miss offers a slip; "Show my move" reveals the answer, fails the card and retries it unrecorded', () => {
+    const log = learnedLog();
+    const t0 = T0 + 10 * DAY;
+    let t = t0;
+    const inp = input(log);
+    const session = new DrillSession(inp, t);
+    expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
+    expect(session.move('e2e4', ++t)).toHaveLength(1);
+    // 2.d4 is not in the data: no evaluation, so not sound and no order check.
+    expect(session.move('d2d4', ++t)).toEqual([]);
+    expect(session.view).toMatchObject({ slip: { played: 'd4' } });
+    expect(session.view.prompt).toBeUndefined();
+    expect(session.view.order).toBeUndefined();
+    // Moves wait for the answer.
+    expect(session.move('g1f3', ++t)).toEqual([]);
+
+    const failed = session.answer(false, ++t);
+    expect(logs(failed).map((e) => [e.cardKey, e.move, e.grade, e.flags])).toEqual([[k(2), 'd2d4', 'again', []]]);
+    expect(session.view.reveal).toEqual(['Nf3']);
+    expect(session.view.board).toMatchObject({ fen: k(2), arrow: ['g1', 'f3'] });
+    // The answer must be played to go on; it is not logged.
+    expect(session.move('f1c4', ++t)).toEqual([]);
+    expect(session.move('g1f3', ++t)).toEqual([]);
+    expect(session.view.reveal).toBeUndefined();
+    // Later cards in the item are Hard after the miss.
+    expect(logs(session.move('f1c4', ++t)).map((e) => [e.cardKey, e.grade])).toEqual([[k(4), 'hard']]);
+
+    // The retry: the line plays itself up to 2.Nf3, and nothing is logged.
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    expect(session.view.left).toBe(1);
+    expect(session.move('g1f3', ++t)).toEqual([]);
+    expect(session.view.summary).toMatchObject({ reviewed: 3, learned: 0, failed: 1 });
+  });
+
+  it('a slip retries the card: right on the retry is Hard with the slip flag', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    session.move('d2d4', ++t);
+    expect(session.answer(true, ++t)).toEqual([]);
+    expect(session.view.board.fen).toBe(k(2));
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    const writes = session.move('g1f3', ++t);
+    expect(logs(writes).map((e) => [e.grade, e.flags])).toEqual([['hard', ['slip']]]);
+    // A slip does not make later cards Hard.
+    expect(logs(session.move('f1c4', ++t)).map((e) => e.grade)).toEqual(['good']);
+  });
+
+  it('a failed retry comes back once more, then not again', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const session = new DrillSession(input(log), t);
+    session.move('e2e4', ++t);
+    session.move('d2d4', ++t);
+    session.answer(false, ++t);
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    const failRetry = () => {
+      expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+      session.move('d2d4', ++t);
+      expect(session.answer(false, ++t)).toEqual([]);
+      expect(session.move('g1f3', ++t)).toEqual([]);
+    };
+    failRetry(); // the first retry
+    failRetry(); // queued again, once
+    expect(session.view.status).toBe('finished');
+  });
+
+  it('learning-step cards that fall due during the session come back', () => {
+    const log = learnedLog();
+    let t = T0 + 10 * DAY;
+    const inp = input(log);
+    const session = new DrillSession(inp, t);
+    session.move('e2e4', ++t);
+    session.move('d2d4', ++t);
+    session.answer(false, ++t);
+    session.move('g1f3', ++t);
+    session.move('f1c4', ++t);
+    // Wait out the 10-minute relearning step before answering the retry.
+    t += 11 * MIN;
+    const writes = session.move('g1f3', t);
+    expect(writes).toEqual([]);
+    // 2.Nf3 is in relearning and due: it comes back as a learning item, which is logged.
+    expect(session.view.status).toBe('running');
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    expect(logs(session.move('g1f3', ++t)).map((e) => [e.cardKey, e.grade])).toEqual([[k(2), 'good']]);
+    expect(session.view.status).toBe('finished');
+  });
+
+  it('counts due cards and new cards left today', () => {
+    const s = sessionSettings(settings, OFFSET);
+    expect(todayCounts(input().rep, [], s, T0)).toEqual({ due: 0, newLeft: 10 });
+    const log = learnedLog();
+    expect(todayCounts(input(log).rep, log, s, T0 + 10 * DAY)).toEqual({ due: 3, newLeft: 10 });
+    expect(todayCounts(input(log).rep, log, s, T0 - DAY + 30 * MIN)).toEqual({ due: 0, newLeft: 7 });
+  });
+});
+
+describe('a session on the committed bundle (Black: Sicilian Defense)', () => {
+  let data: OpeningData;
+  let eco: EcoData;
+  const sicilian: Pick = { id: 1, side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] };
+
+  beforeAll(async () => {
+    const bytes = readFileSync(new URL('../../../data/bundles/2025-09-800-rapid.sqlite.gz', import.meta.url));
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(bytes)));
+    data = await loadBundle('bundle.sqlite.gz', () => initSqlJs());
+    vi.unstubAllGlobals();
+    eco = loadEco();
+  });
+
+  function input(log: LogEntry[]): DrillInput {
+    const stored = { picks: [sicilian], accepted: new Map<PositionKey, AcceptedEntry>(), settings: defaultSettings };
+    const { rep, lessons } = buildView(data, eco.graph, stored);
+    return { data, rep, lessons, picks: stored.picks, accepted: stored.accepted, settings: defaultSettings, log, dayStartOffset: OFFSET };
+  }
+
+  it('learns at most the daily limit, then reviews it all ten minutes later', () => {
+    let t = T0;
+    const first = input([]);
+    const learn = new DrillSession(first, t);
+    expect(learn.view.board.orientation).toBe('black');
+    const ends: { why: string; next?: string }[] = [];
+    const learned = logs(answerAll(learn, () => (t += 2000), first, [], ends));
+    // The first lesson (6 cards) ends where the bundle has no reply after 6…exd5; the second
+    // (2 cards) at the advantage stop. Each names the next lesson in order.
+    expect(first.lessons.map((l) => l.cards.length).slice(0, 2)).toEqual([6, 2]);
+    expect(ends).toEqual([
+      { why: 'Line ends: no reply above your goal (from game data)', next: `Next lesson: ${first.lessons[1]?.name}` },
+      { why: expect.stringMatching(/^Line ends: advantage, about \d+% at your level, \d+(\.5)? of \d+ games \(from game data\)$/), next: `Next lesson: ${first.lessons[2]?.name}` },
+    ]);
+    const introduced = learned.filter((e) => e.grade === null);
+    expect(introduced.length).toBeGreaterThan(0);
+    expect(introduced.length).toBeLessThanOrEqual(10);
+    expect(learned.filter((e) => e.grade !== null).every((e) => e.grade === 'good')).toBe(true);
+    expect(learn.view.summary).toEqual({ reviewed: 0, learned: introduced.length, failed: 0, nextDue: 'Next card due in 10 min' });
+
+    const s = sessionSettings(defaultSettings, OFFSET);
+    t += 10 * MIN;
+    expect(todayCounts(first.rep, learned, s, t)).toEqual({ due: introduced.length, newLeft: 10 - introduced.length });
+
+    const second = input(learned);
+    const review = new DrillSession(second, t);
+    const reviewed = logs(answerAll(review, () => (t += 2000), second));
+    expect(reviewed.filter((e) => e.grade === 'good').length).toBeGreaterThan(0);
+    expect(review.view.summary).toMatchObject({ reviewed: introduced.length, failed: 0 });
+  });
+});
