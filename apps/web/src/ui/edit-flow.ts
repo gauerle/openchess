@@ -5,27 +5,28 @@ export function dropWarning(n: number): string {
   return `This removes ${n} learned card${n === 1 ? '' : 's'} from your repertoire. Their history is kept if you switch back.`;
 }
 
-export interface EditFlowDeps {
+export interface EditFlowDeps<C> {
   /** How many learned cards the change would drop from the repertoire. */
-  learnedDropped: (change: AcceptedChange) => number;
+  learnedDropped: (change: C) => number;
   /** Stores the change. */
-  save: (change: AcceptedChange) => Promise<void>;
+  save: (change: C) => Promise<void>;
 }
 
 /**
- * The line builder's edits (DIRECTIVES.md 1.14 §4.2): a change that drops learned cards waits for
- * "Change it" or "Cancel" (`pending`); any other change is saved at once.
+ * Changes that may drop learned cards: the line builder's edits (DIRECTIVES.md 1.14 §4.2) and
+ * settings (1.15). A change that drops learned cards waits for "Change it" or "Cancel" (`pending`);
+ * any other change is saved at once.
  */
-export class EditFlow {
-  pending?: { change: AcceptedChange; text: string };
-  private readonly deps: EditFlowDeps;
+export class EditFlow<C = AcceptedChange> {
+  pending?: { change: C; text: string };
+  private readonly deps: EditFlowDeps<C>;
 
-  constructor(deps: EditFlowDeps) {
+  constructor(deps: EditFlowDeps<C>) {
     this.deps = deps;
   }
 
   /** Saves the change, or asks first when it drops learned cards. Rejects when the save fails. */
-  async request(change: AcceptedChange): Promise<'saved' | 'asked'> {
+  async request(change: C): Promise<'saved' | 'asked'> {
     const n = this.deps.learnedDropped(change);
     if (n > 0) {
       this.pending = { change, text: dropWarning(n) };

@@ -27,7 +27,11 @@ type Fields = Record<string, unknown>;
 
 const isObject = (value: unknown): value is Fields =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+/** The largest time a JavaScript `Date` holds (ms since the epoch). */
+const MAX_TIME = 8.64e15;
+/** A time in ms since the epoch, from 0 to the largest `Date`. */
+const isTime = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIME;
 /** A position key in its normal form (`positionKey`), as the app writes them. */
 function isKey(value: unknown): value is PositionKey {
   if (typeof value !== 'string') return false;
@@ -49,7 +53,7 @@ function logEntry(value: unknown, n: number): LogEntry {
   check(isObject(value), `${at} is not an entry`);
   const { v, ts, cardKey, move, grade, assisted, flags, source } = value;
   check(v === 1, `${at}: v is not 1`);
-  check(isNumber(ts), `${at}: ts is missing or not a number`);
+  check(isTime(ts), `${at}: ts is missing or not a time`);
   check(isKey(cardKey), `${at}: cardKey is missing or not a position`);
   check(typeof move === 'string' && UCI.test(move), `${at}: move is missing or not a UCI move`);
   check(grade === null || (typeof grade === 'string' && GRADES.has(grade)), `${at}: grade is not again, hard, good or null`);
@@ -63,7 +67,7 @@ function pick(value: unknown, n: number, ids: Set<number>): Pick {
   const at = `pick ${n}`;
   check(isObject(value), `${at} is not a pick`);
   const { id, side, eco, name, sans } = value;
-  check(typeof id === 'number' && Number.isInteger(id) && id > 0, `${at}: id is missing or not a positive whole number`);
+  check(typeof id === 'number' && Number.isSafeInteger(id) && id > 0, `${at}: id is missing or not a positive whole number`);
   check(!ids.has(id), `${at}: id ${id} is used twice`);
   ids.add(id);
   check(side === 'white' || side === 'black', `${at}: side is not white or black`);
@@ -85,7 +89,7 @@ function accepted(value: unknown, n: number, keys: Set<string>): StoredAccepted 
     `${at}: moves is missing, empty or not a list of UCI moves`,
   );
   check(source === 'introduced' || source === 'edited', `${at}: source is not introduced or edited`);
-  check(isNumber(ts), `${at}: ts is missing or not a number`);
+  check(isTime(ts), `${at}: ts is missing or not a time`);
   return { key, moves: [...moves], source, ts };
 }
 
@@ -114,7 +118,7 @@ export function parseBackup(text: string): Result<Backup, string> {
     check(isObject(json) && json.format === BACKUP_FORMAT, 'the file is not an Opening Trainer backup');
     check(typeof json.v === 'number', 'the backup has no version number');
     check(json.v === 1, `the backup is version ${json.v}; this app reads version 1`);
-    check(isNumber(json.exportedAt), 'the export time is missing');
+    check(isTime(json.exportedAt), 'the export time is missing or not a time');
     check(Array.isArray(json.reviewLog), 'the review log is missing');
     check(Array.isArray(json.picks), 'the picks are missing');
     check(Array.isArray(json.repertoire), 'the repertoire is missing');
@@ -159,7 +163,8 @@ export function backupFileName(exportedAt: number): string {
 }
 
 /**
- * Replaces the review log, picks, accepted moves and settings with the backup's, in one Dexie
+ * Replaces the review log, picks (renumbered 1..n in id order), accepted moves and settings with the
+ * backup's, in one Dexie
  * transaction: when any write fails, every table stays as it was (Review Focus 3). Besides
  * `appendLog`, this is the only writer of `reviewLog` (Task 12). Excerpts are kept.
  */
@@ -167,7 +172,9 @@ export async function importAll(b: Backup): Promise<void> {
   await db.transaction('rw', [db.reviewLog, db.picks, db.repertoire, db.settings], async () => {
     await Promise.all([db.reviewLog.clear(), db.picks.clear(), db.repertoire.clear(), db.settings.clear()]);
     await db.reviewLog.bulkAdd(b.reviewLog.map((e) => ({ ...e, flags: [...e.flags] })));
-    await db.picks.bulkAdd(b.picks.map((p) => ({ ...p, sans: [...p.sans] })));
+    // Renumbered 1..n in id order: the earlier pick still wins, and new picks get small ids.
+    const picks = [...b.picks].sort((x, y) => x.id - y.id);
+    await db.picks.bulkAdd(picks.map((p, i) => ({ ...p, id: i + 1, sans: [...p.sans] })));
     await db.repertoire.bulkAdd(b.repertoire.map((a) => ({ ...a, moves: [...a.moves] })));
     await db.settings.put({ id: 'settings', ...b.settings });
   });

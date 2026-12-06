@@ -231,6 +231,34 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   const counts = [await due.textContent(), await newLeft.textContent()];
   expect(counts[0]).not.toBe('0 cards due');
 
+  // Settings ask before dropping learned cards (DIRECTIVES.md 1.15): depth 1 keeps only your first
+  // move. Cancel keeps everything; "Change it" saves; depth 12 again brings the cards back at once.
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const depth = page.getByLabel('Repertoire depth');
+  await expect(depth).toHaveValue('12');
+  await depth.fill('1');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(warning).toHaveText(
+    /^This removes \d+ learned cards? from your repertoire\. Their history is kept if you switch back\.Change itCancel$/,
+  );
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  await expect(warning).toHaveCount(0);
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(due).toHaveText(counts[0]!);
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(depth).toHaveValue('12');
+  await depth.fill('1');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await warning.getByRole('button', { name: 'Change it' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved.');
+  await depth.fill('12');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(page.getByRole('status')).toHaveText('Saved.');
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(due).toHaveText(counts[0]!);
+  await expect(newLeft).toHaveText(counts[1]!);
+
   await page.getByRole('link', { name: 'Backup', exact: true }).click();
   const downloading = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export my data' }).click();
@@ -286,4 +314,21 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await expect(restored.getByTestId('reviewed')).not.toHaveText('0');
   await expect(restored.getByTestId('failed')).toHaveText('0');
   await empty.close();
+});
+
+test('without the opening data, Settings locks coverage, depth and advantage stop and saves the rest', async ({ page }) => {
+  await page.route(/\.sqlite-[^/]*\.gz$/, (route) => route.abort());
+  await page.goto('/#/settings');
+  await expect(
+    page.getByText('Coverage, depth and advantage stop need the opening data, which could not be loaded.'),
+  ).toBeVisible();
+  for (const label of ['Coverage goal: 1 in N games', 'Repertoire depth', 'Advantage stop (%)']) {
+    await expect(page.getByLabel(label)).toBeDisabled();
+  }
+  await page.getByLabel('New cards a day').fill('15');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved.');
+  await page.reload();
+  await expect(page.getByLabel('New cards a day')).toHaveValue('15');
+  await expect(page.getByLabel('Repertoire depth')).toHaveValue('12');
 });

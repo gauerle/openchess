@@ -144,6 +144,28 @@ export function learnedDropped(
   return droppedCards(view.rep, after).filter((k) => states.has(k));
 }
 
+/** Whether a change of settings can change the cards: coverage goal, depth or advantage stop. */
+export function changesCards(before: Settings, after: Settings): boolean {
+  return before.coverage !== after.coverage || before.depth !== after.depth || before.advantageStop !== after.advantageStop;
+}
+
+/**
+ * The learned cards (those with a state in `states`) that would leave the repertoire if the
+ * settings became `next` (DIRECTIVES.md 1.15 §4.2): only the coverage goal, depth and advantage
+ * stop change the cards.
+ */
+export function settingsDropped(
+  data: OpeningData,
+  eco: EcoGraph,
+  view: Stored & { rep: Repertoire },
+  states: ReadonlyMap<PositionKey, unknown>,
+  next: Settings,
+): PositionKey[] {
+  if (!changesCards(view.settings, next)) return [];
+  const after = buildRepertoire(data, eco, view.picks, view.accepted, repertoireSettings(next));
+  return droppedCards(view.rep, after).filter((k) => states.has(k));
+}
+
 export interface RepertoireView extends Stored {
   data: OpeningData;
   rep: Repertoire;

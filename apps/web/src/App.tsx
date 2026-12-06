@@ -1,5 +1,5 @@
 import type { OpeningData } from '@opening-trainer/core';
-import { useEffect, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import bundleUrl from '../../../data/bundles/2025-09-800-rapid.sqlite.gz?url';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
@@ -14,7 +14,8 @@ import { Home } from './ui/Home';
 import { LineBuilder } from './ui/LineBuilder';
 import { Openings } from './ui/Openings';
 import { Repertoire } from './ui/Repertoire';
-import { Settings } from './ui/Settings';
+import { Settings, type OpeningState } from './ui/Settings';
+import { UpdatePrompt } from './ui/UpdatePrompt';
 
 type AppData =
   | { status: 'loading' }
@@ -31,9 +32,11 @@ const NAV = [
   { route: '/about', label: 'About' },
 ];
 
-/** Screens that need neither the opening data nor the ECO names: shown even when the bundle failed to load. */
+/**
+ * Screens that need neither the opening data nor the ECO names: shown even when the bundle failed
+ * to load. (Settings is shown too, with the settings that need the opening data locked.)
+ */
 const STANDALONE: Partial<Record<string, ComponentType>> = {
-  '/settings': Settings,
   '/backup': Backup,
   '/about': About,
 };
@@ -42,6 +45,10 @@ export function App() {
   const [route, go, query] = useHashRoute();
   const [app, setApp] = useState<AppData>({ status: 'loading' });
   const Standalone = STANDALONE[route];
+  const opening = useMemo<OpeningState>(
+    () => (app.status === 'ready' ? { data: app.data, eco: app.eco } : app.status),
+    [app],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +63,7 @@ export function App() {
 
   return (
     <div className="mx-auto max-w-5xl p-4 text-stone-900">
+      <UpdatePrompt />
       <nav className="mb-6 flex flex-wrap gap-x-4 gap-y-1 border-b border-stone-200 pb-2">
         {NAV.map((item) => (
           <a
@@ -72,6 +80,8 @@ export function App() {
         <main>
           {Standalone ? (
             <Standalone />
+          ) : route === '/settings' ? (
+            <Settings opening={opening} />
           ) : app.status === 'loading' ? (
             <p>Loading the opening data…</p>
           ) : app.status === 'error' ? (

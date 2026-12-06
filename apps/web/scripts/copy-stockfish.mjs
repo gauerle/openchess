@@ -1,7 +1,7 @@
 // Copies the lite single-threaded Stockfish build (JS + WASM) from the `stockfish` package into
 // public/stockfish/, where Vite serves it and copies it into dist/ (DIRECTIVES.md §10). Its licence
-// goes with it (DIRECTIVES.md §11: ship Stockfish's licence and source link). Run before dev and
-// build; public/stockfish/ is not committed.
+// goes with it (DIRECTIVES.md §11: ship Stockfish's licence and source link). Run before dev, build
+// and the Playwright tests (predev, prebuild, pree2e); public/stockfish/ is not committed.
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';

@@ -15,9 +15,12 @@ export default defineConfig({
     // cached here: evaluations are asked again, and excerpts are kept in IndexedDB.
     VitePWA({
       strategies: 'generateSW',
-      registerType: 'autoUpdate',
-      injectRegister: 'script-defer',
-      // No web app manifest (and so no install prompt) until the app has icons.
+      // A new version waits until you choose "Reload" in the app's bar (DIRECTIVES.md 1.15 §10):
+      // nothing switches under an open page. The app registers the worker itself
+      // (`virtual:pwa-register/react` in `src/ui/UpdatePrompt.tsx`).
+      registerType: 'prompt',
+      injectRegister: false,
+      // No web app manifest (and so no install to the home screen) before Milestone 0 (1.15).
       manifest: false,
       workbox: {
         globPatterns: ['**/*.{html,js,css,gz,wasm,json,txt}'],
@@ -25,10 +28,8 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 6_000_000,
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
-        // A new version takes over as soon as it is installed (it is not kept waiting until every
-        // tab of the app is closed); an open page keeps running the files it has loaded, and the
-        // next visit runs the new version.
-        skipWaiting: true,
+        // Without skipWaiting, this only takes over pages that have no worker yet: the first visit
+        // is controlled at once, and a new version still waits.
         clientsClaim: true,
       },
     }),
@@ -39,7 +40,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
   },
   test: {
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
     unstubGlobals: true,
   },
 });

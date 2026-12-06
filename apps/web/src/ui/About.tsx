@@ -19,7 +19,12 @@ interface Library {
 
 /** The libraries the app ships besides Stockfish, with their licences (DIRECTIVES.md §11). */
 const LIBRARIES: Library[] = [
-  { name: 'chessground', href: 'https://github.com/lichess-org/chessground', licence: 'GPL-3.0-or-later', use: 'the board' },
+  {
+    name: 'chessground',
+    href: 'https://github.com/lichess-org/chessground',
+    licence: 'GPL-3.0-or-later',
+    use: 'the board, with the cburnett pieces by Colin M.L. Burnett (shipped in chessground under its licence; Lichess credits them GPLv2+)',
+  },
   { name: 'chessops', href: 'https://github.com/niklasf/chessops', licence: 'GPL-3.0-or-later', use: 'chess rules' },
   { name: 'ts-fsrs', href: 'https://github.com/open-spaced-repetition/ts-fsrs', licence: 'MIT', use: 'review scheduling (FSRS)' },
   { name: 'sql.js', href: 'https://github.com/sql-js/sql.js', licence: 'MIT', use: 'reading the opening data' },
@@ -53,7 +58,8 @@ export function About() {
         <p>
           Evaluations not found in the opening data or the Lichess cloud come from Stockfish 19, run in your browser
           (the lite single-threaded build of{' '}
-          <Link href="https://github.com/nmrugg/stockfish.js">Stockfish.js</Link> 19.0.1 by Chess.com, from the{' '}
+          <Link href="https://github.com/nmrugg/stockfish.js/tree/v19.0.1">Stockfish.js 19.0.1</Link> by Nathan Rugg
+          (© Chess.com, LLC), from the{' '}
           <Link href="https://www.npmjs.com/package/stockfish/v/19.0.1">stockfish npm package</Link>). Stockfish is
           free software under the GNU General Public License 3.0: <Link href={STOCKFISH_LICENCE}>licence text</Link>.
         </p>
@@ -63,7 +69,8 @@ export function About() {
             (sf_19), by T. Romstad, M. Costalba, J. Kiiski, G. Linscott and other contributors.
           </li>
           <li>
-            Stockfish.js source: <Link href="https://github.com/nmrugg/stockfish.js">nmrugg/stockfish.js</Link>.
+            Stockfish.js source:{' '}
+            <Link href="https://github.com/nmrugg/stockfish.js/tree/v19.0.1">nmrugg/stockfish.js</Link> (v19.0.1).
           </li>
           <li>
             Neural network by Chris Bao (sscg13):{' '}

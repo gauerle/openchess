@@ -59,6 +59,8 @@ describe('withDefaults ranges', () => {
     ['advantageStop', 54],
     ['advantageStop', 91],
     ['advantageStop', 100],
+    ['advantageStop', 101],
+    ['coverage', 10_001],
     ['depth', Number.NaN],
     ['coverage', Number.POSITIVE_INFINITY],
   ])('falls back to the default %s alone for %s', (key, value) => {
@@ -85,7 +87,8 @@ describe('withDefaults ranges', () => {
     ['advantageStop', 55],
     ['advantageStop', 90],
     ['advantageStop', 72.5],
-    ['advantageStop', 101],
+    ['coverage', 10_000],
+    ['coverage', 150.5],
   ])('keeps %s at %s', (key, value) => {
     expect(withDefaults({ [key]: value })).toEqual({ ...defaultSettings, [key]: value });
   });
@@ -110,7 +113,9 @@ describe('validSetting', () => {
     expect(validSetting('retention', 0.97)).toBe(true);
     expect(validSetting('retention', 0.975)).toBe(false);
     expect(validSetting('depth', 7.5)).toBe(false);
-    expect(validSetting('advantageStop', 101)).toBe(true);
+    expect(validSetting('advantageStop', 101)).toBe(false); // no "off" in the app (DIRECTIVES 1.15)
+    expect(validSetting('coverage', 10_000)).toBe(true);
+    expect(validSetting('coverage', 10_001)).toBe(false);
     expect(validSetting('advantageStop', 100)).toBe(false);
     expect(validSetting('newPerDay', Number.NaN)).toBe(false);
     expect(validSetting('sessionSize', '10')).toBe(false);
@@ -130,7 +135,7 @@ describe('settingProblems', () => {
 
 describe('rangeText', () => {
   it('states the range the screen accepts', () => {
-    expect(rangeText('coverage')).toBe('10 or more');
+    expect(rangeText('coverage')).toBe('10 to 10,000');
     expect(rangeText('newPerDay')).toBe('0 to 50');
     expect(rangeText('retention')).toBe('0.80 to 0.97');
     expect(rangeText('advantageStop')).toBe('55 to 90');

@@ -17,6 +17,8 @@ import {
   editAccepted,
   editedMoves,
   learnedDropped,
+  settingsDropped,
+  changesCards,
   hasPick,
   movesText,
   previewPick,
@@ -327,6 +329,22 @@ describe('previewPick on the committed bundle', () => {
     const other = data.positions.get(deep.key)?.moves.find((m) => m.uci !== deep.accepted[0]);
     if (!other) throw new Error('no other move at the deep card');
     expect(learnedDropped(data, eco.graph, view, states, deep.key, [other.uci])).toEqual([]);
+  });
+
+  it('counts the learned cards a change of settings drops (DIRECTIVES 1.15)', () => {
+    const view = viewOf([{ ...sicilian, sans: [...sicilian.sans], id: 1 }]);
+    const afterNf3 = [...view.rep.cards.values()].find((c) => c.path.map((m) => m.uci).join(' ') === 'e2e4 c7c5 g1f3');
+    if (!afterNf3) throw new Error('no card after 1.e4 c5 2.Nf3');
+    const states = new Map([[AFTER_E4, {}], [afterNf3.key, {}]]);
+    // Depth 1: only your first move stays a card, so the card after 2.Nf3 drops.
+    expect(settingsDropped(data, eco.graph, view, states, { ...defaultSettings, depth: 1 })).toEqual([afterNf3.key]);
+    // A coverage goal of 1 in 10 keeps both learned cards (they are reached far more often).
+    expect(settingsDropped(data, eco.graph, view, states, { ...defaultSettings, coverage: 10 })).toEqual([]);
+    // Settings that do not change the cards drop nothing, without building anything.
+    expect(changesCards(defaultSettings, { ...defaultSettings, newPerDay: 20, lessonLength: 3 })).toBe(false);
+    expect(settingsDropped(data, eco.graph, view, states, { ...defaultSettings, newPerDay: 20 })).toEqual([]);
+    // Cards not learned do not count.
+    expect(settingsDropped(data, eco.graph, view, new Map(), { ...defaultSettings, depth: 1 })).toEqual([]);
   });
 
   it('names the conflict of a pick whose move the earlier pick already sets', () => {

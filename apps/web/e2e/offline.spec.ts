@@ -1,5 +1,16 @@
-import { expect, test, type Response } from '@playwright/test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { expect, test, type Page, type Response } from '@playwright/test';
 import { runSession } from './helpers';
+
+/** Waits until the service worker has installed (its precache is complete) and controls the page. */
+async function controlled(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    }
+  });
+}
 
 /**
  * The service worker (project `offline-sw`: the Pages build under /openchess/, service workers
@@ -10,13 +21,7 @@ test('after one visit, the app, the bundle, Stockfish and a session work offline
   await page.goto('./');
   await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible();
   await expect(page.getByText(/\(from game data\)$/).first()).toBeVisible();
-  // The service worker has installed (its precache is complete) and controls the page.
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) {
-      await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
-    }
-  });
+  await controlled(page);
 
   await context.setOffline(true);
   const responses: Response[] = [];
@@ -61,4 +66,68 @@ test('after one visit, the app, the bundle, Stockfish and a session work offline
   await runSession(page, new Map());
   await expect(page.getByTestId('learned')).not.toHaveText('0');
   await expect(page.getByTestId('failed')).toHaveText('0');
+});
+
+/** The build's service worker, which the next test changes to make a new version. */
+const SW_FILE = new URL('../dist-e2e-pages/sw.js', import.meta.url);
+/** Appended to `sw.js` as the new version: it answers "new" when asked its version. */
+const NEW_VERSION = `
+self.addEventListener('message', (event) => { if (event.data === 'version?') event.source.postMessage('new'); });
+`;
+
+/** "new" when the worker controlling the page is the new version, else "old". */
+function version(page: Page): Promise<string> {
+  return page.evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        const worker = navigator.serviceWorker.controller;
+        if (!worker) return resolve('none');
+        const timer = setTimeout(() => resolve('old'), 1000);
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          if (event.data === 'new') {
+            clearTimeout(timer);
+            resolve('new');
+          }
+        });
+        worker.postMessage('version?');
+      }),
+  );
+}
+
+/**
+ * Updates (DIRECTIVES.md 1.15 §10): a new version installs and waits, the bar "New version —
+ * Reload" shows on every load while it waits, the open page keeps the old version, and Reload
+ * switches.
+ */
+test('a new version waits until "Reload" and never switches under an open page', async ({ page }) => {
+  const original = readFileSync(SW_FILE, 'utf8');
+  const bar = page.getByTestId('update-bar');
+  try {
+    await page.goto('./');
+    await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible();
+    await controlled(page);
+    expect(await version(page)).toBe('old');
+    await expect(bar).toHaveCount(0);
+
+    writeFileSync(SW_FILE, original + NEW_VERSION);
+    // The reload finds the new worker; it installs and waits, and the bar offers it.
+    await page.reload();
+    await expect(bar).toHaveText('New version—Reload');
+    expect(await page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.waiting)).toBe(true);
+    expect(await version(page)).toBe('old');
+
+    // Still waiting on the next load: the bar shows again, and nothing has switched.
+    await page.reload();
+    await expect(bar).toBeVisible();
+    expect(await version(page)).toBe('old');
+
+    // Reload activates the new version and reloads the page under it.
+    await bar.getByRole('button', { name: 'Reload' }).click();
+    await expect.poll(() => version(page), { timeout: 15_000 }).toBe('new');
+    await expect(bar).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible();
+    expect(await page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.waiting)).toBe(false);
+  } finally {
+    writeFileSync(SW_FILE, original);
+  }
 });

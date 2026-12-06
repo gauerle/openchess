@@ -18,7 +18,7 @@ export interface Settings {
   depth: number;
   /** Lesson length, in your moves (1–12). */
   lessonLength: number;
-  /** Advantage stop: expected score for you at your rating, in percent (55–90; above 100 is off). */
+  /** Advantage stop: expected score for you at your rating, in percent (55–90; core reads above 100 as off, the app never stores it). */
   advantageStop: number;
 }
 
@@ -39,22 +39,22 @@ const whole = (min: number, max: number) => (v: number) => Number.isInteger(v) &
 
 /** The values each setting may take; any other stored value falls back to that setting's default. */
 const VALID: Record<keyof Settings, (v: number) => boolean> = {
-  coverage: (v) => v >= 10,
+  coverage: (v) => v >= 10 && v <= 10_000,
   newPerDay: whole(0, 50),
   sessionSize: whole(1, 50),
   retention: (v) => v >= 0.8 && v <= 0.97,
   depth: whole(1, 15),
   lessonLength: whole(1, 12),
-  // Above 100 the advantage stop is off (core); the Settings screen offers 55–90.
-  advantageStop: (v) => (v >= 55 && v <= 90) || v > 100,
+  // 55–90 only: no "off" in the app (DIRECTIVES 1.15), though core reads a value above 100 as off.
+  advantageStop: (v) => v >= 55 && v <= 90,
 };
 
 /** The settings in the order the Settings screen lists them. */
 export const SETTING_KEYS = Object.keys(defaultSettings) as (keyof Settings)[];
 
 /** The range the Settings screen offers for each setting (its input's min, max and step). */
-export const SETTING_RANGES: Record<keyof Settings, { min: number; max?: number; step: number }> = {
-  coverage: { min: 10, step: 1 },
+export const SETTING_RANGES: Record<keyof Settings, { min: number; max: number; step: number }> = {
+  coverage: { min: 10, max: 10_000, step: 1 },
   newPerDay: { min: 0, max: 50, step: 1 },
   sessionSize: { min: 1, max: 50, step: 1 },
   retention: { min: 0.8, max: 0.97, step: 0.01 },
@@ -73,11 +73,11 @@ export function settingProblems(settings: Partial<Record<keyof Settings, unknown
   return SETTING_KEYS.filter((key) => !validSetting(key, settings[key]));
 }
 
-/** The screen's range of a setting in words: "0 to 50", "0.80 to 0.97", "10 or more". */
+/** The screen's range of a setting in words: "0 to 50", "0.80 to 0.97", "10 to 10,000". */
 export function rangeText(key: keyof Settings): string {
   const { min, max, step } = SETTING_RANGES[key];
-  const digits = step < 1 ? 2 : 0;
-  return max === undefined ? `${min.toFixed(digits)} or more` : `${min.toFixed(digits)} to ${max.toFixed(digits)}`;
+  const text = (v: number) => (step < 1 ? v.toFixed(2) : v.toLocaleString('en-US'));
+  return `${text(min)} to ${text(max)}`;
 }
 
 /**

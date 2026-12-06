@@ -3,6 +3,7 @@ import type { LogEntry, Pick, PositionKey } from '@opening-trainer/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKUP_FORMAT, backupFileName, exportAll, importAll, parseBackup, readBackup, type Backup } from './backup';
 import { appendLog, db, type Explanation, type StoredAccepted } from './db';
+import { addPick } from './repertoire-store';
 import { readLog } from './review-log';
 import { defaultSettings, type Settings } from './settings';
 
@@ -123,7 +124,10 @@ describe('parseBackup', () => {
   });
 
   it('rejects a backup without its export time or its lists', () => {
-    expect(rejected(text({ ...BACKUP, exportedAt: 'today' }))).toBe('the export time is missing');
+    expect(rejected(text({ ...BACKUP, exportedAt: 'today' }))).toBe('the export time is missing or not a time');
+    expect(rejected(text({ ...BACKUP, exportedAt: 1e300 }))).toBe('the export time is missing or not a time');
+    expect(rejected(text({ ...BACKUP, exportedAt: -1 }))).toBe('the export time is missing or not a time');
+    expect(parseBackup(text({ ...BACKUP, exportedAt: 8.64e15 })).ok).toBe(true);
     expect(rejected(text({ ...BACKUP, reviewLog: undefined }))).toBe('the review log is missing');
     expect(rejected(text({ ...BACKUP, picks: {} }))).toBe('the picks are missing');
     expect(rejected(text({ ...BACKUP, repertoire: null }))).toBe('the repertoire is missing');
@@ -137,8 +141,10 @@ describe('parseBackup', () => {
 
   it.each([
     ['v', 2, 'review log entry 1: v is not 1'],
-    ['ts', '5', 'review log entry 1: ts is missing or not a number'],
-    ['ts', null, 'review log entry 1: ts is missing or not a number'],
+    ['ts', '5', 'review log entry 1: ts is missing or not a time'],
+    ['ts', null, 'review log entry 1: ts is missing or not a time'],
+    ['ts', 1e300, 'review log entry 1: ts is missing or not a time'],
+    ['ts', -1, 'review log entry 1: ts is missing or not a time'],
     ['cardKey', 'not a position', 'review log entry 1: cardKey is missing or not a position'],
     ['cardKey', 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 'review log entry 1: cardKey is missing or not a position'],
     ['move', 'e4', 'review log entry 1: move is missing or not a UCI move'],
@@ -160,6 +166,8 @@ describe('parseBackup', () => {
   it.each([
     ['id', 0, 'pick 1: id is missing or not a positive whole number'],
     ['id', 1.5, 'pick 1: id is missing or not a positive whole number'],
+    ['id', 2 ** 53, 'pick 1: id is missing or not a positive whole number'],
+    ['id', 1e300, 'pick 1: id is missing or not a positive whole number'],
     ['side', 'red', 'pick 1: side is not white or black'],
     ['eco', 20, 'pick 1: eco is missing or not text'],
     ['name', undefined, 'pick 1: name is missing or not text'],
@@ -178,7 +186,9 @@ describe('parseBackup', () => {
     ['moves', undefined, 'accepted entry 1: moves is missing, empty or not a list of UCI moves'],
     ['moves', ['c5'], 'accepted entry 1: moves is missing, empty or not a list of UCI moves'],
     ['source', 'game', 'accepted entry 1: source is not introduced or edited'],
-    ['ts', undefined, 'accepted entry 1: ts is missing or not a number'],
+    ['ts', undefined, 'accepted entry 1: ts is missing or not a time'],
+    ['ts', 1e300, 'accepted entry 1: ts is missing or not a time'],
+    ['ts', -5, 'accepted entry 1: ts is missing or not a time'],
   ])('rejects an accepted entry whose %s is %j', (field, value, message) => {
     expect(rejected(text({ ...BACKUP, repertoire: [{ ...REPERTOIRE[0], [field]: value }] }))).toBe(message);
   });
@@ -195,6 +205,8 @@ describe('parseBackup', () => {
     ['newPerDay', 2.5],
     ['coverage', '100'],
     ['advantageStop', undefined],
+    ['advantageStop', 101],
+    ['coverage', 20_000],
   ])('rejects settings with %s at %j (out of range or missing)', (key, value) => {
     expect(rejected(text({ ...BACKUP, settings: { ...SETTINGS, [key]: value } }))).toBe(
       `the setting ${key} is missing or out of its range`,
@@ -237,12 +249,42 @@ describe('importAll', () => {
 
     await importAll(BACKUP);
 
+    // Picks are renumbered 1..n in id order (ids 1 and 3 become 1 and 2).
+    const renumbered = [PICKS[0], { ...PICKS[1], id: 2 }];
     expect(await readLog()).toEqual(LOG);
-    expect(await db.picks.toArray()).toEqual(PICKS);
+    expect(await db.picks.toArray()).toEqual(renumbered);
     expect(await db.repertoire.orderBy('key').toArray()).toEqual([...REPERTOIRE].sort((a, b) => (a.key < b.key ? -1 : 1)));
     expect(await db.settings.toArray()).toEqual([{ ...SETTINGS, id: 'settings' }]);
     expect(await db.explanations.toArray()).toEqual([EXPLANATION]);
-    expect(await readBackup(BACKUP.exportedAt)).toEqual(BACKUP);
+    expect(await readBackup(BACKUP.exportedAt)).toEqual({ ...BACKUP, picks: renumbered });
+  });
+
+  it('renumbers picks in id order, so the earlier pick stays first', async () => {
+    await importAll({ ...BACKUP, picks: [{ ...PICKS[1], id: 40 }, { ...PICKS[0], id: 9 }] });
+    expect(await db.picks.toArray()).toEqual([PICKS[0], { ...PICKS[1], id: 2 }]);
+  });
+
+  it('leaves new picks working after a backup with the largest allowed pick id', async () => {
+    const text = JSON.stringify({ ...BACKUP, picks: [{ ...PICKS[0], id: Number.MAX_SAFE_INTEGER }] });
+    const parsed = parseBackup(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    await importAll(parsed.value);
+    expect(await db.picks.toArray()).toEqual([{ ...PICKS[0], id: 1 }]);
+    // The store's key generator never goes back (clearing a store keeps it), so only its range is known.
+    const id = await addPick({ side: 'white', eco: 'D00', name: "Queen's Pawn Game", sans: ['d4'] });
+    expect(Number.isSafeInteger(id) && id > 1).toBe(true);
+    expect(await db.picks.count()).toBe(2);
+  });
+
+  it('leaves new picks working after another import that follows it', async () => {
+    const big = parseBackup(JSON.stringify({ ...BACKUP, picks: [{ ...PICKS[0], id: Number.MAX_SAFE_INTEGER }] }));
+    if (!big.ok) throw new Error(big.error);
+    await importAll(big.value);
+    await importAll(BACKUP);
+    expect(await db.picks.toArray()).toEqual([PICKS[0], { ...PICKS[1], id: 2 }]);
+    const id = await addPick({ side: 'white', eco: 'D00', name: "Queen's Pawn Game", sans: ['d4'] });
+    expect(Number.isSafeInteger(id) && id > 2).toBe(true);
+    expect(await db.picks.count()).toBe(3);
   });
 
   // Review Focus 3: a failed import leaves every table as it was.
@@ -255,11 +297,13 @@ describe('importAll', () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it('leaves every table as it was when the backup holds two picks with one id', async () => {
+  it('leaves every table as it was when the backup holds one position twice', async () => {
     await seed();
     const before = await snapshot();
     // parseBackup never lets this through; importAll is still all or nothing.
-    await expect(importAll({ ...BACKUP, reviewLog: [entry(5)], picks: [PICKS[0], PICKS[0]] })).rejects.toThrow();
+    await expect(
+      importAll({ ...BACKUP, reviewLog: [entry(5)], repertoire: [REPERTOIRE[0], REPERTOIRE[0]] }),
+    ).rejects.toThrow();
     expect(await snapshot()).toEqual(before);
   });
 

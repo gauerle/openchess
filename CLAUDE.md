@@ -38,7 +38,7 @@ pnpm build
 pnpm --filter @opening-trainer/core test   # core only
 FC_SEED=42 pnpm --filter @opening-trainer/core test   # property tests with another seed (default 20261203)
 pnpm --filter @opening-trainer/web dev
-pnpm --filter @opening-trainer/web e2e    # Playwright smoke tests: the drill (base /) and the offline start (base /openchess/, service worker); needs: pnpm --filter @opening-trainer/web exec playwright install chromium, run once by the founder
+pnpm --filter @opening-trainer/web e2e    # Playwright smoke tests: the drill (base /) and the offline start and the update bar (base /openchess/, service worker); needs: pnpm --filter @opening-trainer/web exec playwright install chromium, run once by the founder
 pnpm --filter @opening-trainer/core wikibooks-index   # refresh data/wikibooks/index.json from the Wikibooks API (by hand)
 cd tools/pipeline && .venv/bin/pytest                # pipeline tests (fixtures only, no downloads)
 ```

@@ -6,8 +6,8 @@ const PAGES_PORT = 4181;
 const PAGES_DIR = 'dist-e2e-pages';
 
 /**
- * The smoke test (DIRECTIVES.md §14): copies Stockfish into `public/`, builds the app with base
- * `/` and serves the build with `vite preview`. Service workers are blocked there, so the test's
+ * The smoke test (DIRECTIVES.md §14): `pnpm e2e` copies Stockfish into `public/` once (`pree2e`),
+ * then this builds the app with base `/` and serves the build with `vite preview`. Service workers are blocked there, so the test's
  * `context.route` sees every request. The `offline-sw` project serves a second build with base
  * `/openchess/` (as on GitHub Pages) into its own folder, with service workers allowed, to check
  * the offline start. The Pages build (BASE_PATH=/openchess/) in the Pages workflow runs after
@@ -40,14 +40,14 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `node scripts/copy-stockfish.mjs && vite build && vite preview --port ${PORT} --strictPort --bypass-lock`,
+      command: `vite build && vite preview --port ${PORT} --strictPort --bypass-lock`,
       url: `http://localhost:${PORT}`,
       reuseExistingServer: false,
       timeout: 180_000,
       env: { BASE_PATH: '/' },
     },
     {
-      command: `node scripts/copy-stockfish.mjs && vite build --outDir ${PAGES_DIR} && vite preview --outDir ${PAGES_DIR} --port ${PAGES_PORT} --strictPort --bypass-lock`,
+      command: `vite build --outDir ${PAGES_DIR} && vite preview --outDir ${PAGES_DIR} --port ${PAGES_PORT} --strictPort --bypass-lock`,
       url: `http://localhost:${PAGES_PORT}/openchess/`,
       reuseExistingServer: false,
       timeout: 180_000,

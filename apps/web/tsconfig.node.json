@@ -3,7 +3,7 @@
   "compilerOptions": {
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
-    "types": ["node", "vite/client"]
+    "types": ["node", "vite/client", "vite-plugin-pwa/react"]
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "e2e/**/*.ts", "src/**/*.test.ts"]
+  "include": ["vite.config.ts", "playwright.config.ts", "e2e/**/*.ts", "src/**/*.test.ts", "src/**/*.test.tsx"]
 }
