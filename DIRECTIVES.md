@@ -1,8 +1,10 @@
 # Opening Trainer — Project Directives
 
-Version 1.11 · 2026-12-06 · Status: approved for version 1 (personal test build)
+Version 1.12 · 2026-12-06 · Status: approved for version 1 (personal test build)
 
 This document is the source of truth for what we build and why. When code and this document disagree, fix one of them on purpose — never silently.
+
+**Changes in 1.12:** Wikibooks in the drill: a lesson shows the page of the move it teaches; a review shows explanations only after a miss, once the item ends, for your move and the move you played; excerpts are short (first sentences) with a link to the rest, credited as shortened; 2,680 pages counted (§6) (founder, 2026-12-06).
 
 **Changes in 1.11:** the move-order facts list only the replies above your coverage goal, then a count of the rarer ones; each engine number in them names its source (bundle, Lichess cloud, Stockfish, or checkmate/stalemate by the rules); missing the skipped move gets the soft-fail wording when the move played instead is sound (§5.1) (founder, 2026-12-06).
 
@@ -193,7 +195,7 @@ No AI-written notes (D5). Sources, in order:
 
 | Source | How it is used | Licence / rules |
 |---|---|---|
-| **Wikibooks "Chess Opening Theory"** (2,678 pages, one per move order) | Main public explanation source, mapped to positions | CC BY-SA 4.0 |
+| **Wikibooks "Chess Opening Theory"** (2,680 pages, 2,670 of them one per move order, 2,667 positions; counted 2026-12-06) | Main public explanation source, mapped to positions | CC BY-SA 4.0 |
 | **The user's own Lichess studies and PGNs** | Imported privately; comments shown only to that user, matched to positions | Fetched by the user's browser; never republished |
 | **Chessbook PGN exports** | Imported privately as a starting repertoire, with any comments | User uploads their own file; never shared |
 | **Studies whose authors opt in** (later) | Shown publicly with credit | Author's explicit consent |
@@ -207,6 +209,7 @@ No AI-written notes (D5). Sources, in order:
 - Call the MediaWiki API from the browser with `origin=*` and an `Api-User-Agent` header; one request at a time; cache pages in IndexedDB.
 
 **Display rules**
+- In the drill (founder, 2026-12-06): a lesson shows the page of the position after the move it teaches (learning 1…c5 shows the Sicilian page). A review shows nothing before you answer (the drill never hints at the answer); after a miss it shows, once the item has ended, the page for your move and then, shorter, the page for the move you played. Excerpts are short: the first sentences of the page (about 300 characters), then "Read more on Wikibooks"; the credit says the text is shortened.
 - Comments are stored by position, so they appear whichever move order reaches it.
 - Pinned comments first, then the source order above.
 - When a position has no explanation, say so, link the nearest explained position, and show model data labelled **"from game data"** (e.g. "Next move at your level: …c5 in 46% of games"). No invented prose.
