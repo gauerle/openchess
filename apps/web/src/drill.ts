@@ -3,6 +3,7 @@ import {
   answerSlip,
   appendEntry,
   buildSession,
+  coveredReplies,
   currentPrompt,
   formatEval,
   isDue,
@@ -28,7 +29,6 @@ import {
   type Card,
   type CardState,
   type Effect,
-  type Evaluation,
   type Item,
   type Lesson,
   type LogEntry,
@@ -44,6 +44,7 @@ import {
 } from '@opening-trainer/core';
 import { Chess } from 'chessops/chess';
 import { repertoireSettings, type Settings } from './data/settings';
+import { knownEvaluation, type SourcedEvaluation } from './services/evals';
 
 /*
  * The drill controller (breadboard N9): runs a session's items through core's runner, keeps the
@@ -160,6 +161,8 @@ export interface DrillInput {
   log: readonly LogEntry[];
   /** `dayStartOffset()` read once for this session. */
   dayStartOffset: number;
+  /** Evaluations the app already holds in memory (cloud or Stockfish), read at once. */
+  cached?: (key: PositionKey) => SourcedEvaluation | undefined;
 }
 
 export interface BoardView {
@@ -237,25 +240,36 @@ export function revealText(reveal: Reveal): string {
   return reveal.sound ? `OK — but your move here is ${moves}` : `Your move here is ${moves}`;
 }
 
-/** The evaluations a move waits for: the position's own (after the engine's best move) and the one after your move. */
+/**
+ * The evaluations a move waits for: the position you moved from (its own evaluation is the one
+ * after the engine's best move), the position after your move, and at a `due` or `check` prompt
+ * the position after the line's move (for the move-order facts).
+ */
 export interface EvaluationRequest {
   id: number;
-  /** The position you moved from, then the position after your move. */
-  keys: [PositionKey, PositionKey];
+  keys: PositionKey[];
 }
 
-/** An evaluation known without asking anyone: the bundle's, or a finished game's own. */
-function knownEvaluation(data: OpeningData, key: PositionKey): Evaluation | undefined {
-  return data.positions.get(key)?.evaluation ?? terminalEvaluation(key);
+/** How the move-order facts name an evaluation's source (DIRECTIVES.md 1.11 §5.1). */
+export function sourceLabel(e: SourcedEvaluation): string {
+  switch (e.source) {
+    case 'bundle':
+      return FROM_GAME_DATA;
+    case 'cloud':
+      return '(Lichess cloud)';
+    case 'stockfish':
+      return '(Stockfish)';
+    case 'position':
+      return e.evaluation.mate !== undefined ? '(checkmate)' : '(stalemate)';
+  }
 }
 
 /** A move that waits for its evaluations: `played` (standard UCI) from `key` at `at`. */
 interface Check {
   id: number;
-  key: PositionKey;
   played: string;
-  after: PositionKey;
   at: number;
+  keys: PositionKey[];
 }
 
 export class DrillSession {
@@ -280,6 +294,8 @@ export class DrillSession {
   private checks = 0;
   /** Whether a move was sound, by `${key} ${uci}`: for the answer shown after it. */
   private readonly sound = new Map<string, boolean>();
+  /** Evaluations that arrived for this session's moves (cloud or Stockfish). */
+  private readonly evals = new Map<PositionKey, SourcedEvaluation>();
   private lineEnds?: { why: string; next?: string };
   private summary?: Summary;
   private seq = 0;
@@ -314,12 +330,13 @@ export class DrillSession {
   }
 
   /**
-   * The evaluations the move just played waits for, when the bundle lacks one of them: evaluate
-   * both keys (bundle, cloud, Stockfish) and pass the results to `evaluated` with this `id`.
+   * The evaluations the move just played waits for, when one of them is neither in the bundle nor
+   * in memory: evaluate the keys (bundle, cloud, Stockfish) and pass what arrives to `evaluated`
+   * with this `id`.
    */
   get evaluationRequest(): EvaluationRequest | undefined {
     const c = this.checking;
-    return this.status === 'running' && c ? { id: c.id, keys: [c.key, c.after] } : undefined;
+    return this.status === 'running' && c ? { id: c.id, keys: [...c.keys] } : undefined;
   }
 
   /** The states after every entry so far (equal to a replay of the log). */
@@ -349,11 +366,13 @@ export class DrillSession {
     if (this.status !== 'running' || !r || !prompt || r.awaitingAnswer || this.checking) return this.undo();
     const move = playFromKey(prompt.key, played);
     if (!move) return this.undo();
-    if (!this.judged(r, move.uci)) return this.play(move.uci, now, now);
-    const best = knownEvaluation(this.input.data, prompt.key);
-    const after = knownEvaluation(this.input.data, move.to);
-    if (best && after) return this.play(move.uci, now, now, { best, after });
-    this.checking = { id: ++this.checks, key: prompt.key, played: move.uci, after: move.to, at: now };
+    if (!this.judged(r, move.uci)) return this.play(move.uci, now, now, false);
+    const keys = [prompt.key, move.to];
+    const step = r.item.steps[r.index];
+    const lineAfter = prompt.mode !== 'follow-up' && step ? playFromKey(step.key, step.uci)?.to : undefined;
+    if (lineAfter !== undefined) keys.push(lineAfter);
+    if (keys.every((k) => this.known(k))) return this.play(move.uci, now, now, true);
+    this.checking = { id: ++this.checks, played: move.uci, at: now, keys };
     this.clearFeedback();
     this.board = { ...this.board, fen: move.to, lastMove: squares(move.uci), version: this.board.version + 1 };
     delete this.board.arrow;
@@ -361,15 +380,27 @@ export class DrillSession {
   }
 
   /**
-   * The evaluations for `evaluationRequest` number `id` (either may be missing), at `now`: the
-   * move waiting for them is played, graded at the time it was made; the prompt after it is timed
-   * from `now`. Ignored for any other `id`, or once the session has stopped.
+   * The evaluations that arrived for `evaluationRequest` number `id`, by key (a key left out or
+   * `undefined` is missing), at `now`: the move waiting for them is played, graded at the time it
+   * was made; the prompt after it is timed from `now`. Ignored for any other `id`, or once the
+   * session has stopped.
    */
-  evaluated(id: number, best: Evaluation | undefined, after: Evaluation | undefined, now: number): Write[] {
+  evaluated(id: number, results: ReadonlyMap<PositionKey, SourcedEvaluation | undefined>, now: number): Write[] {
     const c = this.checking;
     if (this.status !== 'running' || !c || c.id !== id) return [];
     delete this.checking;
-    return this.play(c.played, c.at, now, { best, after });
+    for (const key of c.keys) {
+      const e = results.get(key);
+      if (e) this.evals.set(key, e);
+    }
+    return this.play(c.played, c.at, now, true);
+  }
+
+  /** The evaluation of `key` known now: the bundle's or a finished game's, one that arrived, or one in memory. */
+  private known(key: PositionKey): SourcedEvaluation | undefined {
+    const e = knownEvaluation(this.input.data, key) ?? this.evals.get(key) ?? this.input.cached?.(key);
+    if (e) this.evals.set(key, e);
+    return e;
   }
 
   /** Your answer to the slip offer: `true` for "Slip — try again", `false` for "Show my move". */
@@ -418,23 +449,19 @@ export class DrillSession {
   }
 
   /**
-   * Plays `played` (standard UCI) at the current prompt, made at `at`, handled at `now`. With
-   * `evals`, the move was judged: sound when both evaluations are there and `isSound` holds
-   * (DIRECTIVES.md §5.1); at a `due` or `check` prompt the move-order check goes with it.
+   * Plays `played` (standard UCI) at the current prompt, made at `at`, handled at `now`. A
+   * `judged` move is sound when both evaluations are known and `isSound` holds (DIRECTIVES.md
+   * §5.1); at a `due` or `check` prompt the move-order check goes with it.
    */
-  private play(
-    played: string,
-    at: number,
-    now: number,
-    evals?: { best: Evaluation | undefined; after: Evaluation | undefined },
-  ): Write[] {
+  private play(played: string, at: number, now: number, judged: boolean): Write[] {
     const r = this.runner;
     const prompt = r && currentPrompt(r);
     const move = prompt && playFromKey(prompt.key, played);
     if (!r || !prompt || !move) return this.undo();
     let order: OrderResult | undefined;
-    if (evals) {
-      const { best, after } = evals;
+    if (judged) {
+      const best = this.known(prompt.key)?.evaluation;
+      const after = this.known(move.to)?.evaluation;
       const sound = best !== undefined && after !== undefined && isSound(best, after, r.item.side);
       this.sound.set(`${prompt.key} ${move.uci}`, sound);
       if (prompt.mode === 'due' || prompt.mode === 'check') {
@@ -628,25 +655,33 @@ export class DrillSession {
   }
 
   /**
-   * One line per reply after `effect.played` (share at your level, back in your line or not),
-   * then the engine evaluation of both orders, all from game data (DIRECTIVES.md §5.1).
+   * The move-order facts after `effect.played` (DIRECTIVES.md 1.11 §5.1): one line per reply at or
+   * above your coverage goal (the replies the repertoire would follow, `coveredReplies`, with the
+   * card's reach), most played first, with its share at your level and whether it leads back to
+   * your line; then "{n} rarer replies" when there are others; then the engine evaluation of both
+   * orders, each number naming its source, leaving out a position with no evaluation.
    */
   private orderLines(effect: Extract<Effect, { kind: 'order' }>, index: number): string[] {
-    const lines = effect.replies.map(
+    const step = this.item?.steps[index];
+    if (!step) return [];
+    const after = playFromKey(step.key, effect.played)?.to;
+    const reach = this.input.rep.cards.get(step.key)?.reach ?? 0;
+    const covered = after ? coveredReplies(this.input.data, after, reach, repertoireSettings(this.input.settings)) : new Set();
+    const shown = effect.replies.filter((r) => covered.has(r.uci));
+    const lines = shown.map(
       (r) =>
         `After ${moveText(index + 1, r.san)} (${percent(r.share)} at your level) ${
           r.backInLine ? 'you are back in your line' : 'the game leaves your line'
         } ${FROM_GAME_DATA}`,
     );
-    const step = this.item?.steps[index];
-    if (step) {
-      const evals = [effect.played, step.uci].flatMap((uci) => {
-        const move = playFromKey(step.key, uci);
-        const e = move && this.input.data.positions.get(move.to)?.evaluation;
-        return move && e ? [`${formatEval(e)} after ${moveText(index, move.san)}`] : [];
-      });
-      if (evals.length > 0) lines.push(`Engine: ${evals.join(', ')} ${FROM_GAME_DATA}`);
-    }
+    const rarer = effect.replies.length - shown.length;
+    if (rarer > 0) lines.push(`${rarer} rarer ${rarer === 1 ? 'reply' : 'replies'} ${FROM_GAME_DATA}`);
+    const evals = [effect.played, step.uci].flatMap((uci) => {
+      const move = playFromKey(step.key, uci);
+      const e = move && this.known(move.to);
+      return move && e ? [`${formatEval(e.evaluation)} after ${moveText(index, move.san)} ${sourceLabel(e)}`] : [];
+    });
+    if (evals.length > 0) lines.push(`Engine: ${evals.join(', ')}`);
     return lines;
   }
 

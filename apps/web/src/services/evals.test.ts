@@ -1,6 +1,6 @@
 import { keyAfterMoves, openingDataFromRows, type OpeningData, type PositionKey } from '@opening-trainer/core';
 import { describe, expect, it, vi } from 'vitest';
-import { CLOUD_PAUSE_MS, createEvaluator, parseCloudEval, parseUciInfo, type EvalDeps } from './evals';
+import { CLOUD_PAUSE_MS, CLOUD_TIMEOUT_MS, createEvaluator, parseCloudEval, parseUciInfo, type EvalDeps } from './evals';
 import type { Engine } from './stockfish';
 
 function key(sans: string[]): PositionKey {
@@ -73,24 +73,27 @@ describe('parseUciInfo', () => {
   });
 });
 
+const bundle = (cp: number, depth: number) => ({ evaluation: { cp, depth }, source: 'bundle' });
+const cloud = (cp: number) => ({ evaluation: { cp, depth: 40 }, source: 'cloud' });
+
 describe('evaluate', () => {
   it('takes the bundle\'s evaluation first, with no request', async () => {
     const d = deps();
     const sf = engine('info depth 16 score cp 99');
-    expect(await createEvaluator({ ...d, engine: sf })(data, START)).toEqual({ cp: 20, depth: 30 });
+    expect(await createEvaluator({ ...d, engine: sf }).evaluate(data, START)).toEqual(bundle(20, 30));
     expect(d.fetch).not.toHaveBeenCalled();
     expect(sf.search).not.toHaveBeenCalled();
   });
 
-  it('gives a finished game its own evaluation, with no request', async () => {
+  it('gives a finished game its own evaluation, from the position, with no request', async () => {
     const d = deps();
-    expect(await createEvaluator(d)(data, MATED)).toEqual({ mate: -1, depth: 0 });
+    expect(await createEvaluator(d).evaluate(data, MATED)).toEqual({ evaluation: { mate: -1, depth: 0 }, source: 'position' });
     expect(d.fetch).not.toHaveBeenCalled();
   });
 
   it('asks the Lichess cloud next, with the key as a FEN', async () => {
     const d = deps();
-    expect(await createEvaluator(d)(data, AFTER_E4)).toEqual({ cp: 31, depth: 40 });
+    expect(await createEvaluator(d).evaluate(data, AFTER_E4)).toEqual(cloud(31));
     expect(d.fetch).toHaveBeenCalledTimes(1);
     const url = new URL(String(d.fetch.mock.calls[0]?.[0]));
     expect(url.origin + url.pathname).toBe('https://lichess.org/api/cloud-eval');
@@ -99,39 +102,41 @@ describe('evaluate', () => {
 
   it('runs Stockfish to depth 16 when the cloud has nothing', async () => {
     const sf = engine('info depth 16 seldepth 22 multipv 1 score cp 25 nodes 9 pv e7e5');
-    const evaluate = createEvaluator({ ...deps({ fetch: vi.fn(async () => notFound()) }), engine: sf });
+    const { evaluate } = createEvaluator({ ...deps({ fetch: vi.fn(async () => notFound()) }), engine: sf });
     // Black to move after 1.e4: +0.25 for Black is −0.25 in White's view.
-    expect(await evaluate(data, AFTER_E4)).toEqual({ cp: -25, depth: 16 });
+    expect(await evaluate(data, AFTER_E4)).toEqual({ evaluation: { cp: -25, depth: 16 }, source: 'stockfish' });
     expect(sf.search).toHaveBeenCalledWith(`${AFTER_E4} 0 1`, 16);
   });
 
   it('is undefined when the cloud request fails and there is no engine', async () => {
-    const evaluate = createEvaluator(deps({ fetch: vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) }));
+    const { evaluate } = createEvaluator(deps({ fetch: vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) }));
     expect(await evaluate(data, AFTER_E4)).toBeUndefined();
   });
 
   it('is undefined when the cloud request fails and the engine gives nothing or throws', async () => {
     const offline = { fetch: vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) };
-    expect(await createEvaluator({ ...deps(offline), engine: engine(undefined) })(data, AFTER_E4)).toBeUndefined();
+    expect(await createEvaluator({ ...deps(offline), engine: engine(undefined) }).evaluate(data, AFTER_E4)).toBeUndefined();
     const broken: Engine = { search: () => Promise.reject(new Error('no worker')) };
-    expect(await createEvaluator({ ...deps(offline), engine: broken })(data, AFTER_E4)).toBeUndefined();
+    expect(await createEvaluator({ ...deps(offline), engine: broken }).evaluate(data, AFTER_E4)).toBeUndefined();
   });
 
-  it('keeps a result: the same position again makes no second request', async () => {
+  it('keeps a result: the same position again makes no second request, and it is cached at once', async () => {
     const d = deps();
-    const evaluate = createEvaluator(d);
-    const first = await evaluate(data, AFTER_E4);
-    expect(await evaluate(data, AFTER_E4)).toEqual(first);
+    const evaluator = createEvaluator(d);
+    expect(evaluator.cached(AFTER_E4)).toBeUndefined();
+    const first = await evaluator.evaluate(data, AFTER_E4);
+    expect(await evaluator.evaluate(data, AFTER_E4)).toEqual(first);
+    expect(evaluator.cached(AFTER_E4)).toEqual(cloud(31));
     expect(d.fetch).toHaveBeenCalledTimes(1);
   });
 
   it('asks again later for a position that got no evaluation', async () => {
     let up = false;
     const fetch = vi.fn(async () => (up ? new Response(cloudBody(31)) : Promise.reject(new TypeError('offline'))));
-    const evaluate = createEvaluator(deps({ fetch }));
+    const { evaluate } = createEvaluator(deps({ fetch }));
     expect(await evaluate(data, AFTER_E4)).toBeUndefined();
     up = true;
-    expect(await evaluate(data, AFTER_E4)).toEqual({ cp: 31, depth: 40 });
+    expect(await evaluate(data, AFTER_E4)).toEqual(cloud(31));
   });
 
   it('sends one cloud request at a time', async () => {
@@ -139,7 +144,7 @@ describe('evaluate', () => {
     const fetch = vi.fn(
       () => new Promise<Response>((resolve) => answers.push(() => resolve(new Response(cloudBody(31))))),
     );
-    const evaluate = createEvaluator(deps({ fetch }));
+    const { evaluate } = createEvaluator(deps({ fetch }));
     const first = evaluate(data, AFTER_E4);
     const second = evaluate(data, AFTER_D4);
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
@@ -149,22 +154,46 @@ describe('evaluate', () => {
     await first;
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     answers[1]?.();
-    expect(await second).toEqual({ cp: 31, depth: 40 });
+    expect(await second).toEqual(cloud(31));
   });
 
   it('asks the same position once while its request is on the way', async () => {
     const d = deps();
-    const evaluate = createEvaluator(d);
+    const { evaluate } = createEvaluator(d);
     const [a, b] = await Promise.all([evaluate(data, AFTER_E4), evaluate(data, AFTER_E4)]);
     expect(a).toEqual(b);
     expect(d.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up on a cloud request after 5 s, aborts it, and goes on to Stockfish and the next request', async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const fetch = vi.fn((_url: string, init?: RequestInit) => {
+        if (init?.signal) signals.push(init.signal);
+        return signals.length === 1 ? new Promise<Response>(() => {}) : Promise.resolve(new Response(cloudBody(7)));
+      });
+      const sf = engine('info depth 16 score cp 12 nodes 1');
+      const { evaluate } = createEvaluator({ now: () => T0, fetch, engine: sf });
+      const first = evaluate(data, AFTER_E4);
+      const second = evaluate(data, AFTER_D4);
+      await vi.advanceTimersByTimeAsync(CLOUD_TIMEOUT_MS - 1);
+      expect(sf.search).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals[0]?.aborted).toBe(true);
+      expect(await first).toEqual({ evaluation: { cp: -12, depth: 16 }, source: 'stockfish' });
+      expect(await second).toEqual(cloud(7));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sends no cloud request for 60 s after a 429, and uses Stockfish meanwhile', async () => {
     let t = T0;
     const fetch = vi.fn(async () => new Response('', { status: 429 }));
     const sf = engine(undefined);
-    const evaluate = createEvaluator({ now: () => t, fetch, engine: sf });
+    const { evaluate } = createEvaluator({ now: () => t, fetch, engine: sf });
     expect(await evaluate(data, AFTER_E4)).toBeUndefined();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(sf.search).toHaveBeenCalledTimes(1);
@@ -176,7 +205,7 @@ describe('evaluate', () => {
 
     t = T0 + CLOUD_PAUSE_MS;
     fetch.mockImplementation(async () => new Response(cloudBody(-12)));
-    expect(await evaluate(data, AFTER_D4)).toEqual({ cp: -12, depth: 40 });
+    expect(await evaluate(data, AFTER_D4)).toEqual(cloud(-12));
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

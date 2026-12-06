@@ -10,6 +10,12 @@ export const ENGINE_FILE = 'stockfish/stockfish-19-lite-single.js';
 /** A search (including the engine's start on first use) that has not ended by then gives nothing. */
 export const SEARCH_TIMEOUT_MS = 15_000;
 
+/**
+ * The drill waits at most this long for the evaluations that judge a move (all keys together,
+ * whatever the source); an evaluation that has not arrived by then counts as missing.
+ */
+export const CHECK_TIMEOUT_MS = 10_000;
+
 /** What the engine needs of a `Worker`. */
 export interface EngineWorker {
   onmessage: ((event: MessageEvent) => void) | null;

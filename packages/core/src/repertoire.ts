@@ -175,6 +175,25 @@ export function playFromKey(key: PositionKey, uci: string): LineMove | undefined
   return { uci: std, san, to: positionKey(pos.value) };
 }
 
+/**
+ * The opponent replies from `key` that the repertoire would follow when `key` has reach `reach`
+ * (DIRECTIVES.md §4.2–4.4, §5.1): none when the position's replies have fewer than `minGames`
+ * games in all; else each reply whose reach, `reach × games / Σ games`, is at least `1 / coverage`.
+ * The same rule as `buildRepertoire`, for one position (no transpositions summed). Standard UCI.
+ */
+export function coveredReplies(
+  data: OpeningData,
+  key: PositionKey,
+  reach: number,
+  settings: Readonly<{ coverage: number; minGames: number }>,
+): Set<string> {
+  const moves = data.positions.get(key)?.moves ?? [];
+  const total = moves.reduce((sum, m) => sum + m.games, 0);
+  if (total === 0 || total < settings.minGames) return new Set();
+  const goal = 1 / settings.coverage;
+  return new Set(moves.filter((m) => m.games > 0 && (reach * m.games) / total >= goal).map((m) => m.uci));
+}
+
 /** The accepted moves legal at `key`, in standard UCI (e1h1 becomes e1g1), without repeats. */
 function legalAccepted(key: PositionKey, moves: readonly string[]): string[] {
   const setup = parseFen(key);

@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   buildEcoGraph,
   buildRepertoire,
+  coveredReplies,
   expectedScore,
   keyAfterMoves,
   practicalEstimate,
@@ -916,5 +917,48 @@ describe('playFromKey', () => {
   it('gives undefined for an illegal move or an invalid key', () => {
     expect(playFromKey(START, 'e2e5')).toBeUndefined();
     expect(playFromKey('not a key' as PositionKey, 'e2e4')).toBeUndefined();
+  });
+});
+
+describe('coveredReplies', () => {
+  // After 1.e4: five replies, 1000 games.
+  const replies = fixtureData([
+    { line: [], san: 'e4', games: 1000 },
+    { line: ['e4'], san: 'c5', games: 600 },
+    { line: ['e4'], san: 'e5', games: 300 },
+    { line: ['e4'], san: 'e6', games: 60 },
+    { line: ['e4'], san: 'd5', games: 30 },
+    { line: ['e4'], san: 'a6', games: 10 },
+  ]);
+  const afterE4 = key(['e4']);
+
+  it('keeps the replies whose reach (reach × games / total) is at least 1 / coverage', () => {
+    // Reach 0.5, goal 1 in 100: 0.3, 0.15, 0.03, 0.015 are kept; 0.005 is not.
+    expect(coveredReplies(replies, afterE4, 0.5, settings(100))).toEqual(new Set(['c7c5', 'e7e5', 'e7e6', 'd7d5']));
+    // Exactly at the goal is kept: 1 × 10 / 1000 = 1 / 100.
+    expect(coveredReplies(replies, afterE4, 1, settings(100)).has('a7a6')).toBe(true);
+    expect(coveredReplies(replies, afterE4, 1, settings(20))).toEqual(new Set(['c7c5', 'e7e5', 'e7e6']));
+  });
+
+  it('keeps none below minGames, or for a position not in the data', () => {
+    expect(coveredReplies(replies, afterE4, 1, settings(100, 1001)).size).toBe(0);
+    expect(coveredReplies(replies, key(['d4']), 1, settings(100)).size).toBe(0);
+  });
+
+  it('matches the replies the repertoire follows from a position after your move', () => {
+    const data = fixtureData([
+      { line: [], san: 'e4', games: 1000 },
+      { line: ['e4'], san: 'c5', games: 500 },
+      { line: ['e4'], san: 'e5', games: 450 },
+      { line: ['e4'], san: 'g5', games: 50 },
+      { line: ['e4', 'e5'], san: 'Nf3', games: 450 },
+    ]);
+    const rep = buildRepertoire(data, noBook, [kingsPawn], none, settings(10));
+    const card = rep.cards.get(start)!;
+    const followed = new Set(
+      [...rep.sides.white.reach.keys()].flatMap((k) => rep.sides.white.parents.get(k)?.filter((p) => p.from === afterE4).map((p) => p.uci) ?? []),
+    );
+    expect(followed).toEqual(new Set(['c7c5', 'e7e5']));
+    expect(coveredReplies(data, afterE4, card.reach, settings(10))).toEqual(followed);
   });
 });

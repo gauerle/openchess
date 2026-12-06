@@ -11,7 +11,8 @@ import type { EcoData } from '../data/eco';
 import { useRepertoire, type RepertoireView } from '../data/repertoire-store';
 import { useReviewLog } from '../data/review-log';
 import { DrillSession, revealText, type DrillView, type Write } from '../drill';
-import { evaluate } from '../services/evals';
+import { EvaluationChecks } from '../evaluation-checks';
+import { evaluator } from '../services/evals';
 import { Board } from './Board';
 import { errorMessage } from './error-message';
 import { Summary } from './Summary';
@@ -63,6 +64,7 @@ function DrillScreen({ view, log }: DrillScreenProps) {
           settings: view.settings,
           log,
           dayStartOffset: dayStartOffset(),
+          cached: (key) => evaluator().cached(key),
         },
         now(),
       ),
@@ -77,40 +79,36 @@ function DrillScreen({ view, log }: DrillScreenProps) {
     setSaveError(errorMessage(error).replace(/\.$/, ''));
   };
   const [writer] = useState(() => new DrillWriter((error) => onError.current(error)));
-  // A result that arrives after you left the drill is dropped.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const asked = useRef(0);
 
   /** Runs a session call, then queues its writes, performed in order one after the other. */
-  const run = (call: () => Write[]) => {
+  const run = useRef((_: () => Write[]) => {});
+  run.current = (call: () => Write[]) => {
     const writes = call();
     setTick((t) => t + 1);
     writer.push(writes);
-    check();
+    checks.start();
   };
 
   /**
-   * A move waiting for evaluations: evaluates both positions (bundle, cloud, Stockfish; never
-   * rejects) and hands the results back. The session drops a result for an older move, or one
-   * that comes after it stopped.
+   * A move waiting for evaluations (bundle, cloud, Stockfish), at most `CHECK_TIMEOUT_MS`. The
+   * session drops a result for an older move or after it stopped; results after you left the
+   * drill are dropped here. A throw while handing a result back stops the session like a failed
+   * save.
    */
-  const check = () => {
-    const request = session.evaluationRequest;
-    if (!request || asked.current === request.id) return;
-    asked.current = request.id;
-    const [from, after] = request.keys;
-    void Promise.all([evaluate(view.data, from), evaluate(view.data, after)])
-      .catch(() => [undefined, undefined] as const)
-      .then(([best, played]) => {
-        if (mounted.current) run(() => session.evaluated(request.id, best, played, now()));
-      });
-  };
+  const [checks] = useState(
+    () =>
+      new EvaluationChecks(
+        session,
+        view.data,
+        { evaluator: evaluator(), now },
+        (call) => run.current(call),
+        (error) => onError.current(error),
+      ),
+  );
+  useEffect(() => {
+    checks.mount();
+    return () => checks.unmount();
+  }, [checks]);
 
   const v = session.view;
   const board = v.board;
@@ -144,7 +142,7 @@ function DrillScreen({ view, log }: DrillScreenProps) {
             play={{
               color: v.prompt ? board.orientation : undefined,
               dests,
-              onMove: (orig, dest) => run(() => session.move(uciOf(board.fen, orig, dest), now())),
+              onMove: (orig, dest) => run.current(() => session.move(uciOf(board.fen, orig, dest), now())),
             }}
           />
         )}
@@ -159,8 +157,8 @@ function DrillScreen({ view, log }: DrillScreenProps) {
             <p className="text-sm text-stone-600">{v.left} left</p>
             <Panel
               view={v}
-              onSlip={(slip) => run(() => session.answer(slip, now()))}
-              onContinue={() => run(() => session.continue(now()))}
+              onSlip={(slip) => run.current(() => session.answer(slip, now()))}
+              onContinue={() => run.current(() => session.continue(now()))}
             />
           </>
         )}
@@ -204,7 +202,7 @@ function Panel({ view, onSlip, onContinue }: PanelProps) {
           <p className="text-stone-700">{info.reason}</p>
         </div>
       )}
-      {order && (
+      {order && order.length > 0 && (
         <ul className="space-y-1 text-sm text-stone-700">
           {order.map((line) => (
             <li key={line}>{line}</li>

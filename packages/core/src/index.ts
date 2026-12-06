@@ -31,6 +31,7 @@ export {
 } from './practical-eval';
 export {
   buildRepertoire,
+  coveredReplies,
   playFromKey,
   PLY_CAP,
   type AcceptedEntry,
