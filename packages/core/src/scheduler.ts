@@ -1,6 +1,9 @@
-// ts-fsrs 6 keeps this synchronous API (fsrs, generatorParameters, createEmptyCard) as deprecated;
-// it runs the FSRS-6 model with its default weights. The new DefaultScheduler is async and FSRS-7.
+// FSRS-6 is kept on purpose for Phase 2: ts-fsrs 6 keeps this synchronous API (fsrs,
+// generatorParameters, createEmptyCard) as deprecated, for compatibility, and runs FSRS-6 with its
+// default weights. Its new DefaultScheduler is async and defaults to FSRS-7; moving to FSRS-7 is a
+// scheduling change and needs a simulator comparison first (§5, §14).
 import { createEmptyCard, fsrs, generatorParameters, Rating, State, type Card as FsrsCard, type FSRS } from 'ts-fsrs';
+import { forgettingCurve } from 'ts-fsrs/models/fsrs-6';
 import type { PositionKey } from './position-key';
 
 export type Grade = 'again' | 'hard' | 'good';
@@ -26,6 +29,32 @@ export interface CardState {
 
 export interface SchedulerSettings {
   retention: number;
+  /**
+   * Milliseconds after UTC midnight at which your local day starts (04:00 local), e.g. 7 h at
+   * UTC−3. Must be in [0, 86_400_000).
+   */
+  dayStartOffset: number;
+}
+
+const DAY_MS = 86_400_000;
+
+function checkSettings(s: SchedulerSettings): void {
+  if (!(s.dayStartOffset >= 0 && s.dayStartOffset < DAY_MS)) {
+    throw new RangeError(`dayStartOffset must be in [0, ${DAY_MS}), got ${s.dayStartOffset}`);
+  }
+}
+
+/** A date on the local-day clock: ts-fsrs counts UTC days, so shifting by −offset makes them local days. */
+function toLocal(ms: number, offset: number): Date {
+  return new Date(ms - offset);
+}
+
+/** Moves an FSRS card between real time and the local-day clock (`sign` −1 into it, +1 back). */
+function shiftCard(card: FsrsCard, offset: number, sign: 1 | -1): FsrsCard {
+  const d = sign * offset;
+  const shifted: FsrsCard = { ...card, due: new Date(card.due.getTime() + d) };
+  if (card.last_review !== undefined) shifted.last_review = new Date(card.last_review.getTime() + d);
+  return shifted;
 }
 
 const RATING = { again: Rating.Again, hard: Rating.Hard, good: Rating.Good } as const;
@@ -68,9 +97,10 @@ function step(states: Map<PositionKey, CardState>, e: LogEntry, s: SchedulerSett
   }
   if (e.assisted) return;
   const state = current ?? { key: e.cardKey, introducedAt: e.ts };
-  const card = state.fsrs ?? createEmptyCard(new Date(state.introducedAt));
-  const next = schedulerFor(s.retention).next(card, new Date(e.ts), RATING[e.grade]).card;
-  states.set(e.cardKey, { ...state, fsrs: next });
+  const off = s.dayStartOffset;
+  const card = state.fsrs ? shiftCard(state.fsrs, off, -1) : createEmptyCard(toLocal(state.introducedAt, off));
+  const next = schedulerFor(s.retention).next(card, toLocal(e.ts, off), RATING[e.grade]).card;
+  states.set(e.cardKey, { ...state, fsrs: shiftCard(next, off, 1) });
 }
 
 /** The states after one more log entry. Leaves `states` unchanged. */
@@ -79,34 +109,52 @@ export function applyEntry(
   e: LogEntry,
   s: SchedulerSettings,
 ): Map<PositionKey, CardState> {
+  checkSettings(s);
   const next = new Map(states);
   step(next, e, s);
   return next;
 }
 
-/** Every card's state, rebuilt by replaying the log from the start. */
+/**
+ * Every card's state, rebuilt by replaying the log from the start in time order (stable: entries
+ * with the same `ts` keep their log order), so entries written out of order never break the
+ * schedule (DIRECTIVES 1.7 §5.2). Leaves `log` unchanged.
+ */
 export function replay(log: readonly LogEntry[], s: SchedulerSettings): Map<PositionKey, CardState> {
+  checkSettings(s);
   const states = new Map<PositionKey, CardState>();
-  for (const e of log) step(states, e, s);
+  for (const e of [...log].sort((a, b) => a.ts - b.ts)) step(states, e, s);
   return states;
+}
+
+/** The start of the next local day after `now` (the end of the local day holding `now`). */
+function endOfLocalDay(now: number, offset: number): number {
+  return Math.floor((now - offset) / DAY_MS) * DAY_MS + offset + DAY_MS;
 }
 
 /**
  * Whether the card should be asked at `now`: always before its first grade; in (re)learning once
- * its step is over; in review once its recall falls below the target retention (§5.3).
+ * its step is over (`now ≥ due`); in review when its recall will be below the target retention by
+ * the end of the local day holding `now` (due today, DIRECTIVES 1.7 §5.2).
  */
 export function isDue(state: CardState, now: number, s: SchedulerSettings): boolean {
+  checkSettings(s);
   const card = state.fsrs;
   if (card === undefined) return true;
-  if (card.state === State.Review) return recall(state, now)! < s.retention;
+  if (card.state === State.Review) return recall(state, endOfLocalDay(now, s.dayStartOffset))! < s.retention;
   return now >= card.due.getTime();
 }
 
 /**
- * The FSRS recall probability at `now`; `undefined` before the first grade. Recall depends only on
- * the card and the FSRS weights, not on the target retention.
+ * The FSRS recall probability at `now`; `undefined` before the first grade. Elapsed time is in
+ * fractional days since the last review (not the library's whole-day `retrievability`), through
+ * the FSRS-6 forgetting curve with the card's stability and the scheduler's weights. Recall does
+ * not depend on the target retention or the local day.
  */
 export function recall(state: CardState, now: number): number | undefined {
-  if (state.fsrs === undefined) return undefined;
-  return schedulerFor(DEFAULT_RETENTION).retrievability(state.fsrs, new Date(now));
+  const card = state.fsrs;
+  if (card === undefined) return undefined;
+  const last = card.last_review?.getTime() ?? now;
+  const elapsedDays = Math.max(0, now - last) / DAY_MS;
+  return forgettingCurve(schedulerFor(DEFAULT_RETENTION).parameters.w, elapsedDays, card.stability);
 }
