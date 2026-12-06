@@ -70,3 +70,4 @@ export {
   type RunnerState,
   type StepMode,
 } from './runner';
+export { buildSession, learningItems, type SessionSettings } from './session';

@@ -1,0 +1,217 @@
+import { Chess } from 'chessops/chess';
+import { State } from 'ts-fsrs';
+import type { Lesson } from './lessons';
+import { sideToMove } from './opening-data';
+import { positionKey, type PositionKey } from './position-key';
+import { playFromKey, type Card, type Repertoire } from './repertoire';
+import type { Item, ItemStep, StepMode } from './runner';
+import { isDue, type CardState, type LogEntry, type SchedulerSettings } from './scheduler';
+
+export interface SessionSettings extends SchedulerSettings {
+  /** Daily new cards (§5.3). */
+  newPerDay: number;
+  /** Due positions per session, each counted once (§5.1, §5.3). */
+  sessionSize: number;
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Repertoire order: White first, then the line's uci sequence (a line before the lines it leads to). */
+function compareLines(a: { side: string; ucis: readonly string[] }, b: { side: string; ucis: readonly string[] }): number {
+  if (a.side !== b.side) return a.side === 'white' ? -1 : 1;
+  for (let i = 0; i < Math.min(a.ucis.length, b.ucis.length); i++) {
+    const c = compare(a.ucis[i]!, b.ucis[i]!);
+    if (c !== 0) return c;
+  }
+  return a.ucis.length - b.ucis.length;
+}
+
+const cardLine = (card: Card) => ({ side: card.side, ucis: [...card.path.map((m) => m.uci), card.accepted[0]!] });
+const itemLine = (item: Item) => ({ side: item.side, ucis: item.steps.map((st) => st.uci) });
+
+const START = positionKey(Chess.default());
+
+const DAY_MS = 86_400_000;
+
+/** The start of the local day holding `now` (DIRECTIVES 1.7 §5.2); checks the offset as the scheduler does. */
+function localDayStart(now: number, offset: number): number {
+  if (!(offset >= 0 && offset < DAY_MS)) throw new RangeError(`dayStartOffset must be in [0, ${DAY_MS}), got ${offset}`);
+  return Math.floor((now - offset) / DAY_MS) * DAY_MS + offset;
+}
+
+/**
+ * The steps of the line from the start to `card` (its `path`), the card's own position last, played
+ * with its first accepted move. `mode` gives the mode of each card of yours on the line; the
+ * opponent's steps are `auto` (on a path each of your positions is a card, so the fallback for one
+ * that is not, `auto` with the path's move, never applies to a repertoire's own paths).
+ */
+function lineSteps(rep: Repertoire, card: Card, mode: (c: Card) => StepMode): ItemStep[] {
+  const steps: ItemStep[] = [];
+  let key = START;
+  for (const [i, uci] of [...card.path.map((m) => m.uci), card.accepted[0]!].entries()) {
+    const played = playFromKey(key, uci);
+    if (played === undefined) throw new RangeError(`the path of card ${card.key} does not replay at ply ${i}`);
+    const mine = sideToMove(key) === card.side;
+    const here = mine ? rep.cards.get(key) : undefined;
+    steps.push({
+      key,
+      uci: played.uci,
+      san: played.san,
+      mine,
+      mode: here ? mode(here) : 'auto',
+      accepted: here ? [...here.accepted] : mine ? [played.uci] : [],
+    });
+    key = played.to;
+  }
+  return steps;
+}
+
+/**
+ * Due reviews: the first `sessionSize` introduced cards that are due, in repertoire order (the
+ * priority score and compression come in Phase 3). The deepest card not yet covered makes an item
+ * of its line: the due cards on it are `due` (and covered), introduced cards between its first and
+ * last due card are `check`, everything else plays itself, so a card is asked once per session.
+ * On equal depth, the card earlier in repertoire order goes first. Items in repertoire order.
+ */
+function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState>, s: SessionSettings, now: number): Item[] {
+  const due = [...rep.cards.values()]
+    .filter((c) => {
+      const state = states.get(c.key);
+      return state !== undefined && isDue(state, now, s);
+    })
+    .sort((a, b) => compareLines(cardLine(a), cardLine(b)))
+    .slice(0, s.sessionSize);
+  const dueKeys = new Set(due.map((c) => c.key));
+  const covered = new Set<PositionKey>();
+  const items: Item[] = [];
+  for (const card of [...due].sort((a, b) => b.path.length - a.path.length || compareLines(cardLine(a), cardLine(b)))) {
+    if (covered.has(card.key)) continue;
+    const keys = lineSteps(rep, card, () => 'auto').filter((st) => st.mine).map((st) => st.key);
+    const first = keys.findIndex((k) => dueKeys.has(k) && !covered.has(k));
+    const steps = lineSteps(rep, card, (c) => {
+      if (covered.has(c.key) || keys.indexOf(c.key) < first) return 'auto';
+      if (dueKeys.has(c.key)) return 'due';
+      return states.has(c.key) ? 'check' : 'auto';
+    });
+    for (const st of steps) if (st.mode === 'due') covered.add(st.key);
+    items.push({ kind: 'review', side: card.side, steps });
+  }
+  return items.sort((a, b) => compareLines(itemLine(a), itemLine(b)));
+}
+
+/** Cards introduced since `dayStart`, each counted once. */
+function introducedSince(log: readonly LogEntry[], dayStart: number): number {
+  const keys = new Set<PositionKey>();
+  for (const e of log) if (e.grade === null && e.flags.includes('introduced') && e.ts >= dayStart) keys.add(e.cardKey);
+  return keys.size;
+}
+
+/**
+ * New lessons, in the order given, within `newPerDay` less the cards introduced since `dayStart`:
+ * an intro item for each (its new cards `new`), then a quiz item for each (the same steps, `due`).
+ * Only cards not yet introduced are new, and only they count. A lesson waits (is skipped) while
+ * its line holds a card of yours not yet introduced; cards of lessons already chosen count as
+ * introduced. Whole lessons are taken while they fit; the first that does not fit ends the list,
+ * except that on a day with no introductions yet a lesson larger than the whole limit is cut to its
+ * first `newPerDay` new cards. An intro item ends at its last new card.
+ */
+function lessonItems(
+  rep: Repertoire,
+  lessons: readonly Lesson[],
+  states: ReadonlyMap<PositionKey, CardState>,
+  log: readonly LogEntry[],
+  s: SessionSettings,
+  dayStart: number,
+): Item[] {
+  const today = introducedSince(log, dayStart);
+  let left = s.newPerDay - today;
+  const chosen = new Set<PositionKey>();
+  /** Cards introduced before, or in a lesson chosen for this session. */
+  const known = (k: PositionKey) => states.has(k) || chosen.has(k);
+  const intros: Item[] = [];
+  for (const lesson of lessons) {
+    if (left <= 0) break;
+    // A lesson rebuilt after a settings change may hold cards already introduced: only its new
+    // cards are introduced, and only they count toward the limit.
+    let cards = lesson.cards.filter((k) => !known(k));
+    if (cards.length === 0) continue;
+    const line = (last: PositionKey) => {
+      const fresh = new Set(cards);
+      return lineSteps(rep, rep.cards.get(last)!, (c) => (fresh.has(c.key) ? 'new' : 'auto'));
+    };
+    // Lessons wait while their line holds a card of yours not yet introduced.
+    if (line(cards.at(-1)!).some((st) => st.mine && st.mode === 'auto' && !known(st.key))) continue;
+    if (cards.length > left) {
+      // Whole lessons while they fit; one larger than the whole limit is cut on an empty day.
+      if (today > 0 || chosen.size > 0) break;
+      cards = cards.slice(0, left);
+    }
+    left -= cards.length;
+    for (const k of cards) chosen.add(k);
+    intros.push({ kind: 'lesson-intro', side: lesson.side, steps: line(cards.at(-1)!), lessonId: lesson.id });
+  }
+  const quizzes = intros.map((intro): Item => ({
+    ...intro,
+    kind: 'lesson-quiz',
+    steps: intro.steps.map((st) => (st.mode === 'new' ? { ...st, mode: 'due' } : st)),
+  }));
+  return [...intros, ...quizzes];
+}
+
+/**
+ * The session's items (DIRECTIVES §5.3): due reviews in repertoire order, then lesson
+ * introductions, then lesson quizzes. Retries of failed cards and `learningItems` come after them,
+ * from the caller. `states` must be `replay(log, s)`; `dayStart` is the start of the local day
+ * holding `now` for `s.dayStartOffset` (DIRECTIVES 1.7 §5.2). Lesson ids are not stored: lessons
+ * are matched to the log only through their cards.
+ *
+ * Throws a `RangeError` when `dayStartOffset` is not in [0, 1 day) or `dayStart` is not the start
+ * of the local day holding `now`.
+ */
+export function buildSession(
+  rep: Repertoire,
+  lessons: readonly Lesson[],
+  states: ReadonlyMap<PositionKey, CardState>,
+  log: readonly LogEntry[],
+  s: SessionSettings,
+  now: number,
+  dayStart: number,
+): Item[] {
+  const expected = localDayStart(now, s.dayStartOffset);
+  if (dayStart !== expected) {
+    throw new RangeError(`dayStart ${dayStart} is not the start of the local day holding ${now} (${expected})`);
+  }
+  return [...reviewItems(rep, states, s, now), ...lessonItems(rep, lessons, states, log, s, dayStart)];
+}
+
+/**
+ * Cards in a learning or relearning step that has fallen due at `now`, each as a one-card item
+ * (kind `learning`): the line from the start plays itself up to the card, which is asked (`due`).
+ * Cards never graded are left out (their lesson quiz asks them), and so are cards in `exclude`
+ * (already waiting in the session). Repertoire order. Throws a `RangeError` when
+ * `dayStartOffset` is not in [0, 1 day).
+ */
+export function learningItems(
+  rep: Repertoire,
+  states: ReadonlyMap<PositionKey, CardState>,
+  s: SessionSettings,
+  now: number,
+  exclude: ReadonlySet<PositionKey>,
+): Item[] {
+  localDayStart(now, s.dayStartOffset);
+  return [...rep.cards.values()]
+    .filter((c) => {
+      const state = states.get(c.key);
+      const step = state?.fsrs?.state;
+      return (
+        !exclude.has(c.key) &&
+        state !== undefined &&
+        (step === State.Learning || step === State.Relearning) &&
+        isDue(state, now, s)
+      );
+    })
+    .sort((a, b) => compareLines(cardLine(a), cardLine(b)))
+    .map((card) => ({ kind: 'learning', side: card.side, steps: lineSteps(rep, card, (c) => (c.key === card.key ? 'due' : 'auto')) }));
+}
