@@ -43,3 +43,13 @@ export {
 } from './repertoire';
 export { DEFAULT_LESSON_LENGTH, MAX_LESSON_LENGTH, splitLessons, type Lesson } from './lessons';
 export { aboutOneIn, bandLabel, formatEval, gameDataLine, nameLabel, reasonText } from './reasons';
+export {
+  applyEntry,
+  isDue,
+  recall,
+  replay,
+  type CardState,
+  type Grade,
+  type LogEntry,
+  type SchedulerSettings,
+} from './scheduler';
