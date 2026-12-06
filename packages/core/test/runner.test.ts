@@ -4,6 +4,7 @@ import { makeSan } from 'chessops/san';
 import { fixtureData } from './opening-fixture';
 import {
   answerSlip,
+  currentPrompt,
   orderResult,
   playMove,
   positionKey,
@@ -36,6 +37,12 @@ function lineSteps(side: Side, sans: readonly string[], modes: Readonly<Record<n
     pos.play(move);
     return { key, uci, san, mine, mode: modes[ply] ?? 'auto', accepted: mine ? [uci] : [] };
   });
+}
+
+function keyAfter(sans: readonly string[]): PositionKey {
+  const pos = Chess.default();
+  for (const text of sans) pos.play(parseSanLenient(pos, text)!);
+  return positionKey(pos);
 }
 
 function logs(effects: readonly Effect[]): LogEntry[] {
@@ -191,6 +198,59 @@ describe('item runner', () => {
     ]);
   });
 
+  test('another accepted move resets the board to the line before the reply', () => {
+    const steps = abc.map((st, i) => (i === 0 ? { ...st, accepted: ['e2e4', 'd2d4'] } : st));
+    const start = startItem(review(steps), t0);
+    const played = playMove(start.state, 'd2d4', t0 + 2 * SECOND);
+    expect(played.effects).toEqual([
+      { kind: 'log', entry: graded(t0 + 2 * SECOND, A.key, 'd2d4', 'good') },
+      { kind: 'line', key: oppA.key },
+      { kind: 'auto', uci: oppA.uci },
+      { kind: 'prompt', key: B.key, mode: 'check' },
+    ]);
+    // The line's own move needs no reset.
+    expect(playMove(start.state, 'e2e4', t0 + 2 * SECOND).effects.some((e) => e.kind === 'line')).toBe(false);
+  });
+
+  test('another accepted move after a reveal also resets the board to the line', () => {
+    const steps = abc.map((st, i) => (i === 0 ? { ...st, accepted: ['e2e4', 'd2d4'] } : st));
+    const start = startItem(review(steps), t0);
+    const miss = playMove(start.state, 'c2c4', t0 + SECOND);
+    const show = answerSlip(miss.state, false, t0 + 2 * SECOND);
+    expect(playMove(show.state, 'd2d4', t0 + 3 * SECOND).effects).toEqual([
+      { kind: 'line', key: oppA.key },
+      { kind: 'auto', uci: oppA.uci },
+      { kind: 'prompt', key: B.key, mode: 'check' },
+    ]);
+  });
+
+  test('a king-to-rook castling move is read as standard UCI', () => {
+    const steps = lineSteps('white', ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O'], { 6: 'due' });
+    const castle = steps[6]!;
+    expect(castle.uci).toBe('e1g1');
+    const start = startItem(review(steps), t0);
+    const played = playMove(start.state, 'e1h1', t0 + 2 * SECOND);
+    expect(played.effects).toEqual([{ kind: 'log', entry: graded(t0 + 2 * SECOND, castle.key, 'e1g1', 'good') }, { kind: 'done' }]);
+  });
+
+  test('a move that is not legal at the step is ignored', () => {
+    const start = startItem(review(abc), t0);
+    const played = playMove(start.state, 'e2e5', t0 + SECOND);
+    expect(played.effects).toEqual([]);
+    expect(played.state).toEqual(start.state);
+  });
+
+  test('currentPrompt gives the position and mode waiting for your move', () => {
+    const start = startItem(review(abc), t0);
+    expect(currentPrompt(start.state)).toEqual({ key: A.key, mode: 'due' });
+    const end = run(start.state, [
+      { uci: A.uci, at: t0 + SECOND },
+      { uci: B.uci, at: t0 + 2 * SECOND },
+      { uci: C.uci, at: t0 + 3 * SECOND },
+    ]);
+    expect(currentPrompt(end.state)).toBeUndefined();
+  });
+
   test('retry items log nothing', () => {
     const start = startItem({ kind: 'retry', side: 'white', steps: abc }, t0);
     const miss = playMove(start.state, 'd2d4', t0 + SECOND);
@@ -223,6 +283,7 @@ describe('orderResult', () => {
     ]);
     expect(orderResult(data, order, 2, 'f1d3', true)).toEqual({
       sound: true,
+      after: keyAfter(afterBd3),
       replies: [
         { uci: 'f8d6', san: 'Bd6', share: 0.6, backInLine: true, rejoin: 'direct' },
         { uci: 'b8c6', san: 'Nc6', share: 0.3, backInLine: false },
@@ -239,6 +300,7 @@ describe('orderResult', () => {
     ]);
     expect(orderResult(data, order, 2, 'f1d3', true)).toEqual({
       sound: true,
+      after: keyAfter(afterBd3),
       replies: [
         { uci: 'b8c6', san: 'Nc6', share: 0.6, backInLine: false },
         { uci: 'f8d6', san: 'Bd6', share: 0.4, backInLine: true, rejoin: 'direct' },
@@ -248,7 +310,22 @@ describe('orderResult', () => {
 
   test('a position after the move with no data has no replies', () => {
     const data = fixtureData([{ line: afterBd3, san: 'Nc6', games: 60 }]);
-    expect(orderResult(data, order, 2, 'b1c3', false)).toEqual({ sound: false, replies: [] });
+    expect(orderResult(data, order, 2, 'b1c3', false)).toEqual({ sound: false, after: keyAfter(['e4', 'e5', 'Nc3']), replies: [] });
+  });
+
+  test('shares are over the in-band moves from the position, not over every game that reached it', () => {
+    const data = fixtureData([
+      { line: ['e4', 'e5'], san: 'Bd3', games: 500 },
+      { line: afterBd3, san: 'Bd6', games: 60 },
+      { line: afterBd3, san: 'Nc6', games: 40 },
+    ]);
+    expect(data.positions.get(keyAfter(afterBd3))!.games).toBe(500);
+    expect(orderResult(data, order, 2, 'f1d3', true).replies.map((r) => r.share)).toEqual([0.6, 0.4]);
+  });
+
+  test('an illegal played move is a RangeError', () => {
+    const data = fixtureData([{ line: afterBd3, san: 'Nc6', games: 60 }]);
+    expect(() => orderResult(data, order, 2, 'f1f5', true)).toThrow(RangeError);
   });
 });
 
@@ -278,7 +355,7 @@ describe('item runner: move order', () => {
     expect(atD.effects).toEqual([{ kind: 'log', entry: graded(t0 + 8 * SECOND, oD.key, oD.uci, 'good') }, { kind: 'done' }]);
   });
 
-  test('order matters: the most played reply leaves the line', () => {
+  test('order matters: the most played reply leaves the line; the slip offer comes before the answer', () => {
     const start = startItem(item, t0);
     const result = orderResult(leaveData, order, 2, 'f1d3', true);
     expect(result.replies.map((r) => [r.san, r.backInLine])).toEqual([
@@ -288,11 +365,15 @@ describe('item runner: move order', () => {
     const played = playMove(start.state, 'f1d3', t0 + 5 * SECOND, result);
     expect(played.effects).toEqual([
       { kind: 'order', key: oA.key, played: 'f1d3', matters: true, replies: result.replies },
-      { kind: 'log', entry: graded(t0 + 5 * SECOND, oA.key, 'f1d3', 'again') },
+      { kind: 'ask-slip', key: oA.key, played: 'f1d3' },
+    ]);
+    const declined = answerSlip(played.state, false, t0 + 6 * SECOND);
+    expect(declined.effects).toEqual([
+      { kind: 'log', entry: graded(t0 + 6 * SECOND, oA.key, 'f1d3', 'again') },
       { kind: 'reveal', key: oA.key, played: 'f1d3', accepted: oA.accepted },
       { kind: 'retry-later', key: oA.key },
     ]);
-    const rest = run(played.state, [
+    const rest = run(declined.state, [
       { uci: oA.uci, at: t0 + 6 * SECOND },
       { uci: oC.uci, at: t0 + 7 * SECOND },
       { uci: oD.uci, at: t0 + 8 * SECOND },
@@ -301,6 +382,40 @@ describe('item runner: move order', () => {
       [oC.key, 'hard'],
       [oD.key, 'hard'],
     ]);
+  });
+
+  test('order matters: a slip gives the usual retry', () => {
+    const start = startItem(item, t0);
+    const result = orderResult(leaveData, order, 2, 'f1d3', true);
+    const played = playMove(start.state, 'f1d3', t0 + 5 * SECOND, result);
+    const slip = answerSlip(played.state, true, t0 + 6 * SECOND);
+    expect(slip.effects).toEqual([{ kind: 'prompt', key: oA.key, mode: 'due' }]);
+    const retry = playMove(slip.state, oA.uci, t0 + 7 * SECOND);
+    expect(logs(retry.effects)).toEqual([graded(t0 + 7 * SECOND, oA.key, oA.uci, 'hard', ['slip'])]);
+  });
+
+  test('order matters after a slip: the second miss is Again with the slip flag', () => {
+    const start = startItem(item, t0);
+    const miss = playMove(start.state, 'a2a3', t0 + SECOND);
+    const slip = answerSlip(miss.state, true, t0 + 2 * SECOND);
+    const result = orderResult(leaveData, order, 2, 'f1d3', true);
+    const played = playMove(slip.state, 'f1d3', t0 + 3 * SECOND, result);
+    expect(played.effects).toEqual([
+      { kind: 'order', key: oA.key, played: 'f1d3', matters: true, replies: result.replies },
+      { kind: 'log', entry: graded(t0 + 3 * SECOND, oA.key, 'f1d3', 'again', ['slip']) },
+      { kind: 'reveal', key: oA.key, played: 'f1d3', accepted: oA.accepted },
+      { kind: 'retry-later', key: oA.key },
+    ]);
+  });
+
+  test('an order hit at or before the current step, or on an opponent step, is a RangeError', () => {
+    const start = startItem(item, t0);
+    const at = (index: number) => () =>
+      playMove(start.state, 'f1d3', t0 + SECOND, { sound: true, after: oD.key, replies: [], hit: { reply: 'f8d6', index } });
+    expect(at(2)).toThrow(RangeError);
+    expect(at(1)).toThrow(RangeError);
+    expect(at(5)).toThrow(RangeError);
+    expect(at(order.length)).toThrow(RangeError);
   });
 
   test('an unsound other move gets no order check', () => {
@@ -329,7 +444,7 @@ const exampleData = fixtureData([
   { line: afterBc4, san: 'Nc6', games: 61 },
   { line: afterBc4, san: 'Nf6', games: 39 },
 ]);
-const offLine = lineSteps('white', ['e4', 'e5', 'Bc4', 'Nc6', 'Nf3'], {})[4]!.key;
+const offLine = keyAfter(['e4', 'e5', 'Bc4', 'Nc6']);
 
 describe('move order: you play the skipped move', () => {
   const item: Item = { kind: 'review', side: 'white', steps: example };
@@ -337,6 +452,7 @@ describe('move order: you play the skipped move', () => {
   test('orderResult finds the follow-up: the skipped move after the most played reply rejoins the line', () => {
     expect(orderResult(exampleData, example, 2, 'f1c4', true)).toEqual({
       sound: true,
+      after: keyAfter(afterBc4),
       replies: [
         { uci: 'b8c6', san: 'Nc6', share: 0.61, backInLine: true, rejoin: 'follow-up' },
         { uci: 'g8f6', san: 'Nf6', share: 0.39, backInLine: false },
@@ -365,6 +481,13 @@ describe('move order: you play the skipped move', () => {
     const last = playMove(followUp.state, eC3.uci, t0 + 38 * SECOND);
     expect(logs(last.effects)).toEqual([graded(t0 + 38 * SECOND, eC3.key, eC3.uci, 'good')]);
     expect(logs([...played.effects, ...followUp.effects, ...last.effects]).some((e) => e.cardKey === eBc4.key)).toBe(false);
+  });
+
+  test('currentPrompt gives the follow-up position', () => {
+    const start = startItem(item, t0);
+    const result = orderResult(exampleData, example, 2, 'f1c4', true);
+    const played = playMove(start.state, 'f1c4', t0 + SECOND, result);
+    expect(currentPrompt(played.state)).toEqual({ key: offLine, mode: 'follow-up' });
   });
 
   test('a slow follow-up is Hard', () => {

@@ -1,7 +1,10 @@
 import { gradeCorrect } from './grading';
 import type { OpeningData, Side } from './opening-data';
 import type { PositionKey } from './position-key';
+import { Chess } from 'chessops/chess';
+import { parseFen } from 'chessops/fen';
 import { playFromKey } from './repertoire';
+import { normaliseUci } from './uci';
 import type { Grade, LogEntry } from './scheduler';
 
 /**
@@ -33,6 +36,11 @@ export interface Item {
 
 /** What the caller does after a runner call, in order. */
 export type Effect =
+  /**
+   * Put the board on the line's position `key`: you played an accepted move other than the
+   * line's, and the line goes on from the line's move. Comes before the next `auto`.
+   */
+  | { kind: 'line'; key: PositionKey }
   /** Play this move on the board (an auto step, or the reply after a move order that does not matter). */
   | { kind: 'auto'; uci: string }
   /**
@@ -90,6 +98,8 @@ export interface OrderHit {
  */
 export interface OrderResult {
   sound: boolean;
+  /** The position after the played move: look up its evaluation for `isSound`. */
+  after: PositionKey;
   replies: OrderReply[];
   hit?: OrderHit;
 }
@@ -98,8 +108,9 @@ export interface OrderResult {
  * The replies in the bundle from the position after `played` at step `index` of `steps` (an
  * item's line), with their shares and whether each leads back to a later step of yours: directly,
  * or by the line's move at `index` played after it (a direct way back is taken first, then the
- * earliest step). `hit` when the most played reply leads back. No replies when the move is
- * illegal or the position after it is not in the data. `sound` is passed through.
+ * earliest step). `hit` when the most played reply leads back. No replies when the position
+ * after the move is not in the data. `sound` is passed through. Throws a `RangeError` when the
+ * move is not legal at the step.
  */
 export function orderResult(
   data: OpeningData,
@@ -122,7 +133,8 @@ export function orderResult(
   };
 
   const after = playFromKey(current.key, played)?.to;
-  const moves = (after && data.positions.get(after)?.moves) || [];
+  if (after === undefined) throw new RangeError(`move ${played} is not legal at step ${index}`);
+  const moves = data.positions.get(after)?.moves ?? [];
   const total = moves.reduce((sum, m) => sum + m.games, 0);
   const backs = moves.map((m) => leadsBack(m.to));
   const replies = moves.map((m, i): OrderReply => {
@@ -133,7 +145,7 @@ export function orderResult(
   });
   const top = moves[0];
   const back = backs[0];
-  return top && back ? { sound, replies, hit: { reply: top.uci, ...back } } : { sound, replies };
+  return top && back ? { sound, after, replies, hit: { reply: top.uci, ...back } } : { sound, after, replies };
 }
 
 /** The runner's state between calls. Treat as opaque; every call returns a new one. */
@@ -213,15 +225,36 @@ function fail(s: RunnerState, step: ItemStep, played: string, now: number, flags
   return { state: { ...rest, missedInItem: true, awaitingAnswer: false, revealed: true }, effects };
 }
 
+/** `uci` in standard UCI at the position `key` (e1h1 becomes e1g1); `undefined` when it is not legal there. */
+function standardAt(key: PositionKey, uci: string): string | undefined {
+  const setup = parseFen(key);
+  if (setup.isErr) return undefined;
+  const pos = Chess.fromSetup(setup.value);
+  return pos.isErr ? undefined : normaliseUci(pos.value, uci);
+}
+
+/**
+ * The position waiting for your move and its prompt mode (the off-line position for a
+ * follow-up); `undefined` once the item is done.
+ */
+export function currentPrompt(s: RunnerState): { key: PositionKey; mode: StepMode | 'follow-up' } | undefined {
+  const step = s.item.steps[s.index];
+  if (step === undefined) return undefined;
+  return s.followUp ? { key: s.followUp.key, mode: 'follow-up' } : { key: step.key, mode: step.mode };
+}
+
 /** Starts an item at `now`: auto-plays the moves before the first step of yours and prompts it. */
 export function startItem(item: Item, now: number): Result {
   return enter({ item, index: 0, promptAt: now, missedInItem: false, awaitingAnswer: false, revealed: false }, 0, now, []);
 }
 
 /**
- * Your move `uci` (standard UCI) at the current step, played at `now`. `order` is the move-order
- * check for a move that is not accepted (`orderResult`); it is used only when `sound`, at a `due`
- * or `check` step, before the slip offer. A hit with a follow-up auto-plays the reply and asks for
+ * Your move `played` at the current step, at `now`. It is read as standard UCI at the position
+ * waiting for it (king-to-rook castling e1h1 becomes e1g1); a move not legal there is ignored.
+ * When it is accepted but is not the line's move, a `line` effect puts the board back on the line.
+ * `order` is the move-order check for a move that is not accepted (`orderResult`); it is used only
+ * when `sound`, at a `due` or `check` step. When the order matters, the `order` effect is followed
+ * by the slip offer, as after any move that is not accepted. A hit with a follow-up auto-plays the reply and asks for
  * the move you skipped (prompt mode `follow-up`, timed from that prompt): playing it grades the
  * current card by the usual rules with flag `order`; any other move is Again with flag `order`,
  * shows the skipped move, and the item goes on once it is played (not logged). Ignored (no
@@ -229,10 +262,21 @@ export function startItem(item: Item, now: number): Result {
  * shown one at a `new` step or other than an accepted one after a reveal. Throws a `RangeError`
  * when `order.hit.index` is not a later step of yours.
  */
-export function playMove(s: RunnerState, uci: string, now: number, order?: OrderResult): Result {
+export function playMove(s: RunnerState, played: string, now: number, order?: OrderResult): Result {
   const step = s.item.steps[s.index];
   if (step === undefined || s.awaitingAnswer) return { state: s, effects: [] };
+  const f = s.followUp;
+  const uci = standardAt(f?.key ?? step.key, played);
+  if (uci === undefined) return { state: s, effects: [] };
   const effects: Effect[] = [];
+  /** On to the next step; another accepted move than the line's first puts the board back on the line. */
+  const goOn = (): Result => {
+    if (uci !== step.uci) {
+      const key = s.item.steps[s.index + 1]?.key ?? playFromKey(step.key, step.uci)?.to;
+      if (key !== undefined) effects.push({ kind: 'line', key });
+    }
+    return enter(s, s.index + 1, now, effects);
+  };
   const slipFlags = s.slipAt === undefined ? [] : ['slip'];
   const logCorrect = (flags: string[]) => {
     if (step.mode !== 'due') return;
@@ -243,7 +287,6 @@ export function playMove(s: RunnerState, uci: string, now: number, order?: Order
     });
     log(s, step, uci, grade, now, flags, effects);
   };
-  const f = s.followUp;
   if (f !== undefined) {
     // The move you skipped, off the line: it rejoins after step `rejoin`'s move. No slip offer.
     if (uci === f.uci) {
@@ -255,7 +298,7 @@ export function playMove(s: RunnerState, uci: string, now: number, order?: Order
     effects.push({ kind: 'reveal', key: f.key, played: uci, accepted: [f.uci] }, { kind: 'retry-later', key: step.key });
     return { state: { ...s, missedInItem: true, revealed: true }, effects };
   }
-  if (s.revealed) return step.accepted.includes(uci) ? enter(s, s.index + 1, now, effects) : { state: s, effects };
+  if (s.revealed) return step.accepted.includes(uci) ? goOn() : { state: s, effects };
   if (step.mode === 'new') {
     if (uci !== step.uci) return { state: s, effects };
     log(s, step, uci, null, now, ['introduced'], effects);
@@ -263,7 +306,7 @@ export function playMove(s: RunnerState, uci: string, now: number, order?: Order
   }
   if (step.accepted.includes(uci)) {
     logCorrect(slipFlags);
-    return enter(s, s.index + 1, now, effects);
+    return goOn();
   }
   if (order?.sound) {
     const { hit, replies } = order;
@@ -288,8 +331,8 @@ export function playMove(s: RunnerState, uci: string, now: number, order?: Order
       );
       return enter(s, hit.index, now, effects);
     }
+    // The order matters: the facts first, then the slip offer before the answer (DIRECTIVES 1.8).
     effects.push({ kind: 'order', key: step.key, played: uci, matters: true, replies });
-    return fail(s, step, uci, now, slipFlags, effects);
   }
   if (s.slipAt !== undefined) return fail(s, step, uci, now, slipFlags, effects);
   effects.push({ kind: 'ask-slip', key: step.key, played: uci });

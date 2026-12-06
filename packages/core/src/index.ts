@@ -57,6 +57,7 @@ export {
 export { gradeCorrect, isSound } from './grading';
 export {
   answerSlip,
+  currentPrompt,
   orderResult,
   playMove,
   startItem,
