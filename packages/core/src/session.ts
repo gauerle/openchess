@@ -102,11 +102,15 @@ function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState
 }
 
 /**
- * Show items (DIRECTIVES 1.16 §4.2): a learned card (one with a state) whose accepted moves were
- * changed by an edit after its last log entry (`edits` gives the time of each position's last
- * edit) is shown once with its first accepted move: the line plays itself to the card, whose step
- * is `new` (the runner logs it with flag `shown`, which keeps the schedule). Once shown, its last
- * log entry is after the edit, so it is not shown again. They do not count toward the session
+ * Show items (DIRECTIVES 1.16 §4.2, "when you change the move of a card you've already learned"):
+ * a learned card (one with a state) is shown once with its first accepted move when that move
+ * differs from the move of its latest `introduced` or `shown` entry (the move it was learned or
+ * last shown with) and its accepted moves were changed by an edit after its last log entry
+ * (`edits` gives the time of each position's last edit). So "Also accept", removing a second
+ * accepted move, or a change that is undone shows nothing; a card with no such entry counts as
+ * changed. The line plays itself to the card, whose step is `new` (the runner logs it with flag
+ * `shown`, which keeps the schedule). Once shown, its last log entry is after the edit and its
+ * last shown move is the new one, so it is not shown again. They do not count toward the session
  * size, and there are at most `sessionSize` of them: the most reached, ties in repertoire order,
  * presented in repertoire order.
  */
@@ -119,12 +123,20 @@ function showItems(
 ): Item[] {
   if (edits.size === 0) return [];
   const last = new Map<PositionKey, number>();
-  for (const e of log) last.set(e.cardKey, Math.max(last.get(e.cardKey) ?? -Infinity, e.ts));
+  /** The move of each card's latest `introduced` or `shown` entry (time order; on equal ts, log order). */
+  const taught = new Map<PositionKey, { ts: number; move: string }>();
+  for (const e of log) {
+    last.set(e.cardKey, Math.max(last.get(e.cardKey) ?? -Infinity, e.ts));
+    if (e.grade !== null || !(e.flags.includes('introduced') || e.flags.includes('shown'))) continue;
+    const before = taught.get(e.cardKey);
+    if (before === undefined || e.ts >= before.ts) taught.set(e.cardKey, { ts: e.ts, move: e.move });
+  }
   return [...edits]
     .flatMap(([key, editedAt]) => {
       const card = rep.cards.get(key);
       const lastTs = last.get(key);
-      return card && states.has(key) && lastTs !== undefined && editedAt > lastTs ? [card] : [];
+      if (!card || !states.has(key) || lastTs === undefined || !(editedAt > lastTs)) return [];
+      return taught.get(key)?.move === card.accepted[0] ? [] : [card];
     })
     .sort((a, b) => b.reach - a.reach || compareCards(a, b))
     .slice(0, s.sessionSize)

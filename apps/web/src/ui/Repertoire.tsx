@@ -13,6 +13,7 @@ import {
   useRepertoire,
 } from '../data/repertoire-store';
 import { useReviewLog } from '../data/review-log';
+import { MIN_GAMES } from '../data/settings';
 import { sessionSettings } from '../drill';
 import { buildRoute } from '../routes';
 import { EditFlow } from './edit-flow';
@@ -129,7 +130,7 @@ export function Repertoire({ data, eco, side: routeSide, go }: RepertoireProps) 
                     Your move: <span className="font-semibold">{sans.join(', ')}</span>
                   </p>
                   <p className="text-sm text-stone-700">Reached in {aboutOneIn(card.reach)} (from game data)</p>
-                  <p className="text-sm text-stone-700">{reasonText(card.reason, data.meta, view.picks)}</p>
+                  <p className="text-sm text-stone-700">{reasonText(card.reason, data.meta, view.picks, MIN_GAMES)}</p>
                   <p className="text-sm">
                     <a href={`#${buildRoute(side, card.path.map((m) => m.uci))}`} className="text-amber-800 underline">
                       Build from here

@@ -72,10 +72,12 @@ export function percent(share: number): string {
 /**
  * The reason line for a move. `practical`, `popular-no-eval` and `introduced` state the bundle's
  * numbers in the reason (share at the band, and the engine score when there is an evaluation),
- * labelled "(from game data)". `pick` names the pick `reason.pickId` among `picks`; `edited` is
- * the user's own choice.
+ * labelled "(from game data)". A share resting on fewer than `minGames` in-band games from the
+ * position (`games / share`) is not stated: "Played at rapid, 800–999, few games (40), engine
+ * +0.3 (from game data)" (principle 5, DIRECTIVES 1.16 §4.4). `pick` names the pick
+ * `reason.pickId` among `picks`; `edited` is the user's own choice.
  */
-export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: readonly Pick[]): string {
+export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: readonly Pick[], minGames: number): string {
   switch (r.rule) {
     case 'pick': {
       const pick = picks.find((p) => p.id === r.pickId);
@@ -87,7 +89,14 @@ export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: read
     case 'popular-no-eval':
     case 'introduced': {
       const band = bandLabel(meta);
-      const played = r.games > 0 ? `Played in ${percent(r.share)} of games at ${band}` : `No games with this move at ${band}`;
+      // The share rests on the position's in-band games: games / share.
+      const total = r.share > 0 ? Math.round(r.games / r.share) : 0;
+      const played =
+        r.games === 0
+          ? `No games with this move at ${band}`
+          : total < minGames
+            ? `Played at ${band}, few games (${total})`
+            : `Played in ${percent(r.share)} of games at ${band}`;
       const engine = r.evaluation ? `, engine ${formatEval(r.evaluation)}` : '';
       return `${played}${engine} ${FROM_GAME_DATA}`;
     }

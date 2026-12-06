@@ -124,49 +124,67 @@ describe('reasonText', () => {
   ];
 
   it('practical: share at the band and the engine score, from game data', () => {
-    expect(reasonText(c5, meta, picks)).toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
+    expect(reasonText(c5, meta, picks, 50)).toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
   });
 
   it('popular-no-eval: share only', () => {
     const { evaluation: _, ...noEval } = c5;
-    expect(reasonText({ ...noEval, rule: 'popular-no-eval' }, meta, picks)).toBe(
+    expect(reasonText({ ...noEval, rule: 'popular-no-eval' }, meta, picks, 50)).toBe(
       'Played in 28% of games at rapid, 800–999 (from game data)',
     );
   });
 
   it('introduced: the same numbers as practical, without the engine part when there is no evaluation', () => {
-    expect(reasonText({ ...c5, rule: 'introduced' }, meta, picks)).toBe(
+    expect(reasonText({ ...c5, rule: 'introduced' }, meta, picks, 50)).toBe(
       'Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)',
     );
     const { evaluation: _, ...noEval } = c5;
-    expect(reasonText({ ...noEval, rule: 'introduced' }, meta, picks)).toBe(
+    expect(reasonText({ ...noEval, rule: 'introduced' }, meta, picks, 50)).toBe(
       'Played in 28% of games at rapid, 800–999 (from game data)',
     );
   });
 
   it('a move with no games in the band says so', () => {
-    expect(reasonText({ ...c5, games: 0, share: 0, rule: 'introduced' }, meta, picks)).toBe(
+    expect(reasonText({ ...c5, games: 0, share: 0, rule: 'introduced' }, meta, picks, 50)).toBe(
       'No games with this move at rapid, 800–999, engine +0.3 (from game data)',
     );
   });
 
   it('a share that rounds to 0% reads as under 1%', () => {
-    expect(reasonText({ ...c5, games: 3, share: 0.004 }, meta, picks)).toBe(
+    expect(reasonText({ ...c5, games: 3, share: 0.004 }, meta, picks, 50)).toBe(
       'Played in under 1% of games at rapid, 800–999, engine +0.3 (from game data)',
     );
   });
 
+  it('a share from fewer than minGames games says "few games" with their count instead (DIRECTIVES 1.16 §4.4)', () => {
+    // 12 of 40 games from the position.
+    const few: MoveReason = { ...c5, games: 12, share: 0.3 };
+    expect(reasonText(few, meta, picks, 50)).toBe('Played at rapid, 800–999, few games (40), engine +0.3 (from game data)');
+    expect(reasonText({ ...few, rule: 'introduced' }, meta, picks, 50)).toBe(
+      'Played at rapid, 800–999, few games (40), engine +0.3 (from game data)',
+    );
+    const { evaluation: _, ...noEval } = few;
+    expect(reasonText({ ...noEval, rule: 'popular-no-eval' }, meta, picks, 50)).toBe(
+      'Played at rapid, 800–999, few games (40) (from game data)',
+    );
+    // At minGames and above, unchanged: no count.
+    expect(reasonText({ ...c5, games: 15, share: 0.3 }, meta, picks, 50)).toBe(
+      'Played in 30% of games at rapid, 800–999, engine +0.3 (from game data)',
+    );
+    expect(reasonText(few, meta, picks, 40)).toBe('Played in 30% of games at rapid, 800–999, engine +0.3 (from game data)');
+  });
+
   it('pick: names the pick by reason.pickId', () => {
-    expect(reasonText({ ...c5, rule: 'pick', pickId: 2 }, meta, picks)).toBe('From the line you picked: Italian Game');
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 2 }, meta, picks, 50)).toBe('From the line you picked: Italian Game');
   });
 
   it('pick: without the pick at hand, no name', () => {
-    expect(reasonText({ ...c5, rule: 'pick', pickId: 9 }, meta, picks)).toBe('From the line you picked');
-    expect(reasonText({ ...c5, rule: 'pick', pickId: 1 }, meta, [])).toBe('From the line you picked');
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 9 }, meta, picks, 50)).toBe('From the line you picked');
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 1 }, meta, [], 50)).toBe('From the line you picked');
   });
 
   it('edited: your choice', () => {
-    expect(reasonText({ ...c5, rule: 'edited' }, meta, picks)).toBe('Your choice');
+    expect(reasonText({ ...c5, rule: 'edited' }, meta, picks, 50)).toBe('Your choice');
   });
 });
 

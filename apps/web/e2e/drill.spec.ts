@@ -238,13 +238,16 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await page.getByRole('link', { name: 'Start session' }).click();
   // First the card is shown once with its new move, as a lesson step (DIRECTIVES.md 1.16), before
   // the reviews; then, at its review (its history is kept), the old move is no longer accepted and
-  // the new one is.
+  // the new one is. The card after 1.e4, changed to 1…e5 and back to 1…c5 above, still has the
+  // move it was learned with, so it is not shown.
+  expect(card).not.toBe(afterE4);
   known.set(card, chosen);
   let shownAt = -1;
   let atCard = false;
   let prompts = 0;
   await runSession(page, known, undefined, async (key, mode) => {
     prompts++;
+    if (key === afterE4) expect(mode).not.toBe('new');
     if (key !== card) return false;
     if (mode === 'new') {
       expect(shownAt).toBe(-1);
@@ -326,6 +329,8 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   expect(backup).not.toHaveProperty('explanations');
   // The card was shown once: one entry with the shown flag.
   expect(backup.reviewLog.filter((e) => e.cardKey === card && e.flags.includes('shown'))).toHaveLength(1);
+  // The undone change at the card after 1.e4 showed nothing.
+  expect(backup.reviewLog.filter((e) => e.cardKey === afterE4 && e.flags.includes('shown'))).toHaveLength(0);
 
   const chooser = page.getByLabel('Backup file');
   await chooser.setInputFiles({ name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{"format":"other"}') });

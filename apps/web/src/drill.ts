@@ -42,7 +42,7 @@ import {
 } from '@opening-trainer/core';
 import { Chess } from 'chessops/chess';
 import type { StoredAccepted } from './data/db';
-import { repertoireSettings, type Settings } from './data/settings';
+import { MIN_GAMES, repertoireSettings, type Settings } from './data/settings';
 import { knownEvaluation, type SourcedEvaluation } from './services/evals';
 
 /*
@@ -763,7 +763,7 @@ export class DrillSession {
     return {
       lesson: nameLabel(lesson?.name ?? card.name),
       reach: card.reach > 0 ? `Reached in ${aboutOneIn(card.reach)} ${FROM_GAME_DATA}` : '',
-      reason: reasonText(card.reason, this.input.data.meta, this.input.picks),
+      reason: reasonText(card.reason, this.input.data.meta, this.input.picks, MIN_GAMES),
     };
   }
 

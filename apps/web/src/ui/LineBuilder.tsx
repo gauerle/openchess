@@ -27,7 +27,7 @@ import {
   type RepertoireView,
 } from '../data/repertoire-store';
 import { useReviewLog } from '../data/review-log';
-import { repertoireSettings } from '../data/settings';
+import { MIN_GAMES, repertoireSettings } from '../data/settings';
 import { moveText, sessionSettings } from '../drill';
 import { buildRoute } from '../routes';
 import { Board } from './Board';
@@ -190,7 +190,7 @@ function Builder({ view, eco, states, side, line, go }: BuilderProps) {
                 <p>
                   Your move here: <span className="font-semibold">{acceptedSans(card).join(', ')}</span>
                 </p>
-                <p className="text-sm text-stone-700">{reasonText(card.reason, data.meta, view.picks)}</p>
+                <p className="text-sm text-stone-700">{reasonText(card.reason, data.meta, view.picks, MIN_GAMES)}</p>
                 <p className="text-sm text-stone-700">Reached in {aboutOneIn(card.reach)} (from game data)</p>
               </div>
             ) : (

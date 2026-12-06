@@ -387,6 +387,13 @@ describe('show items: a learned card whose move was edited is shown once (DIRECT
   const edited = (entries: [PositionKey, number][]) => new Map(entries);
   const showSession = (rep: Repertoire, log: LogEntry[], edits: ReadonlyMap<PositionKey, number>, s = settings()) =>
     buildSession(rep, splitLessons(rep, () => undefined, 6), replay(log, s), log, s, now, dayStart, edits);
+  /** `learned`, introduced with `move`: the move the card was learned with. */
+  const learnedAs = (cardKey: PositionKey, move: string, at = now - HOUR): LogEntry[] =>
+    learned(cardKey, at).map((e) => (e.grade === null ? { ...e, move } : e));
+  /** The repertoire of `long` with your accepted moves at the card after 1.e4 e5 (2.Nf3 on the line). */
+  const withAccepted = (moves: string[]) =>
+    buildRepertoire(fixtureData(singleLine(long)), noNames, [kingsPawn], new Map([[l(2), { key: l(2), moves, source: 'edited' }]]), repSettings);
+  const kinds = (items: Item[]) => items.map((i) => i.kind);
 
   test('new cards left today do not count a shown entry', () => {
     const log = [shown(dayStart + HOUR, elsewhere[0]!), ...introducedOnly(elsewhere[1]!, dayStart + HOUR)];
@@ -395,8 +402,9 @@ describe('show items: a learned card whose move was edited is shown once (DIRECT
 
   test('an edit after the card\'s last log entry gives a show item before the reviews', () => {
     const rep = repertoire(singleLine(long));
-    // Learned: l(0) and l(2), not due; l(4) introduced only, so due; l(2) edited after its last review.
-    const log = [...learned(l(0)), ...learned(l(2)), ...introducedOnly(l(4))];
+    // Learned: l(0) and l(2), not due; l(4) introduced only, so due; l(2) learned with 2.Bc4 and
+    // changed to 2.Nf3 after its last review.
+    const log = [...learned(l(0)), ...learnedAs(l(2), 'f1c4'), ...introducedOnly(l(4))];
     const items = showSession(rep, log, edited([[l(2), now - 5 * MIN]]), settings({ newPerDay: 0 }));
     expect(items.map((i) => i.kind)).toEqual(['show', 'review']);
     const [show] = items;
@@ -413,11 +421,12 @@ describe('show items: a learned card whose move was edited is shown once (DIRECT
   test('a shown card is not shown again: its last log entry is after the edit', () => {
     const rep = repertoire(singleLine(long));
     const edit = now - 5 * MIN;
-    const log = [...learned(l(2)), shown(now - MIN, l(2))];
+    const log = [...learnedAs(l(2), 'f1c4'), { ...shown(now - MIN, l(2)), move: 'g1f3' }];
     expect(showSession(rep, log, edited([[l(2), edit]]), settings({ newPerDay: 0 }))).toEqual([]);
     // A review after the edit counts too; an edit at the same moment as the last entry is not after it.
-    expect(showSession(rep, [...learned(l(2)), entry(now - MIN, l(2), 'good')], edited([[l(2), edit]]), settings({ newPerDay: 0 }))).toEqual([]);
-    expect(showSession(rep, learned(l(2)), edited([[l(2), now - 10 * MIN]]), settings({ newPerDay: 0 }))).toEqual([]);
+    const reviewed = [...learnedAs(l(2), 'f1c4'), entry(now - MIN, l(2), 'good')];
+    expect(showSession(rep, reviewed, edited([[l(2), edit]]), settings({ newPerDay: 0 }))).toEqual([]);
+    expect(showSession(rep, learnedAs(l(2), 'f1c4'), edited([[l(2), now - 10 * MIN]]), settings({ newPerDay: 0 }))).toEqual([]);
   });
 
   test('a card with no state, or not in the repertoire, is not shown', () => {
@@ -431,7 +440,7 @@ describe('show items: a learned card whose move was edited is shown once (DIRECT
     const rep = repertoire(singleLine(long));
     const cards = [0, 2, 4, 6].map(l);
     // All four learned and edited; l(8) and l(10) introduced only, so due.
-    const log = [...cards.flatMap((c) => learned(c)), ...introducedOnly(l(8)), ...introducedOnly(l(10))];
+    const log = [...cards.flatMap((c) => learnedAs(c, 'a2a3')), ...introducedOnly(l(8)), ...introducedOnly(l(10))];
     const edits = edited(cards.map((c) => [c, now - 5 * MIN]));
     const items = showSession(rep, log, edits, settings({ newPerDay: 0, sessionSize: 2 }));
     expect(items.map((i) => i.kind)).toEqual(['show', 'show', 'review']);
@@ -442,6 +451,39 @@ describe('show items: a learned card whose move was edited is shown once (DIRECT
       [l(8), 'due'],
       [l(10), 'due'],
     ]);
+  });
+
+  test('"Also accept": the first accepted move is the one learned, so no show (DIRECTIVES 1.16)', () => {
+    const rep = withAccepted(['g1f3', 'b1c3']);
+    const log = learnedAs(l(2), 'g1f3');
+    expect(kinds(showSession(rep, log, edited([[l(2), now - 5 * MIN]]), settings({ newPerDay: 0 })))).toEqual([]);
+  });
+
+  test('removing a second accepted move leaves the first, the one learned: no show', () => {
+    // Learned with 2.Nf3 while 2.Nf3 and 2.Nc3 were accepted; 2.Nc3 removed after the last review.
+    const rep = withAccepted(['g1f3']);
+    const log = learnedAs(l(2), 'g1f3');
+    expect(kinds(showSession(rep, log, edited([[l(2), now - 5 * MIN]]), settings({ newPerDay: 0 })))).toEqual([]);
+  });
+
+  test('a change that is undone (2.Bc4, then back to 2.Nf3) leaves the move learned: no show', () => {
+    const rep = withAccepted(['g1f3']);
+    const log = learnedAs(l(2), 'g1f3');
+    // The last edit (back to 2.Nf3) is after the last review; the one before it does not matter.
+    expect(kinds(showSession(rep, log, edited([[l(2), now - 4 * MIN]]), settings({ newPerDay: 0 })))).toEqual([]);
+    // Kept at 2.Bc4, it is shown.
+    const changed = buildRepertoire(fixtureData(singleLine(long)), noNames, [kingsPawn], new Map([[l(2), { key: l(2), moves: ['f1c4'], source: 'edited' as const }]]), repSettings);
+    expect(kinds(showSession(changed, log, edited([[l(2), now - 4 * MIN]]), settings({ newPerDay: 0 })))).toEqual(['show']);
+  });
+
+  test('the move compared is the one last introduced or shown', () => {
+    // Learned with 2.Bc4, changed to 2.Nf3 and shown with it; then changed back to 2.Bc4: shown again.
+    const log = [...learnedAs(l(2), 'f1c4', now - 3 * HOUR), { ...shown(now - 2 * HOUR, l(2)), move: 'g1f3' }];
+    const back = withAccepted(['f1c4']);
+    expect(kinds(showSession(back, log, edited([[l(2), now - 5 * MIN]]), settings({ newPerDay: 0 })))).toEqual(['show']);
+    // Changed back to 2.Nf3 instead, the move last shown: no show.
+    const same = withAccepted(['g1f3']);
+    expect(kinds(showSession(same, log, edited([[l(2), now - 5 * MIN]]), settings({ newPerDay: 0 })))).toEqual([]);
   });
 
   test('without edits there are no show items', () => {
