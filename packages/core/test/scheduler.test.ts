@@ -73,6 +73,21 @@ describe('scheduler', () => {
     expect(replay([intro(t0), assisted], settings)).toEqual(replay([intro(t0)], settings));
   });
 
+  test('a shown entry (an edited card shown once, DIRECTIVES 1.16) keeps the card\'s schedule', () => {
+    const shown = (ts: number): LogEntry => ({ ...intro(ts), flags: ['shown'] });
+    const learnt = [intro(t0), graded(t0, 'good'), graded(t0 + 10 * MINUTE, 'good')];
+    const later = t0 + 2 * 24 * 60 * MINUTE;
+    const states = replay(learnt, settings);
+    expect(replay([...learnt, shown(later)], settings)).toEqual(states);
+    expect(applyEntry(states, shown(later), settings)).toEqual(states);
+    // Before its first grade, and for a card with no state: nothing changes, nothing is created.
+    expect(replay([intro(t0), shown(t0 + MINUTE)], settings)).toEqual(replay([intro(t0)], settings));
+    expect(replay([shown(t0)], settings)).toEqual(new Map());
+    // A shown entry between two reviews: the second review goes on from the first.
+    const review = graded(later + MINUTE, 'good');
+    expect(replay([...learnt, shown(later), review], settings)).toEqual(replay([...learnt, review], settings));
+  });
+
   test('a graded entry for a card never introduced starts the card at that entry', () => {
     const state = replay([graded(t0, 'good')], settings).get(key)!;
     expect(state.introducedAt).toBe(t0);

@@ -8,7 +8,11 @@ import type { PositionKey } from './position-key';
 
 export type Grade = 'again' | 'hard' | 'good';
 
-/** One review log entry (DIRECTIVES §10). Append-only; `grade` is `null` only for introductions. */
+/**
+ * One review log entry (DIRECTIVES §10). Append-only; `grade` is `null` only for assisted entries:
+ * introductions (flag `introduced`) and edited learned cards shown once (flag `shown`, DIRECTIVES
+ * 1.16 §4.2). Other flags: `slip`, `order`.
+ */
 export interface LogEntry {
   v: 1;
   ts: number;
@@ -83,7 +87,9 @@ function schedulerFor(retention: number): FSRS {
 
 /**
  * Applies `e` to `states` in place. An introduction (grade `null`, flag `introduced`) creates the
- * state; a later introduction of the same card changes nothing. Graded entries marked assisted are
+ * state; a later introduction of the same card changes nothing, and so does any other entry with
+ * no grade, such as an edited card shown once (flag `shown`: its schedule is kept, DIRECTIVES 1.16
+ * §4.2). Graded entries marked assisted are
  * ignored (only unassisted moves count, §5.1). A graded entry for a card with no introduction
  * starts it at that entry, so no review is dropped.
  */

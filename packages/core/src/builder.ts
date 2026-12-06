@@ -35,6 +35,8 @@ export interface PositionView {
   turn: 'yours' | 'theirs';
   /** By games descending, then uci; at your turn, accepted moves the bundle does not have come last. */
   moves: ViewMove[];
+  /** The in-band games of all moves from the position: what each move's `share` rests on. */
+  games: number;
   /** Your card here, at your turn. */
   card?: Card;
   /** Your win % here, when evaluated. */
@@ -107,6 +109,7 @@ export function positionView(data: OpeningData, rep: Repertoire, side: Side, key
     side,
     turn,
     moves,
+    games: total,
     ...(card ? { card } : {}),
     ...(own ? { win: winPercent(own, side) } : {}),
   };

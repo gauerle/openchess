@@ -1,6 +1,7 @@
 import { searchEco, type EcoLine, type OpeningData, type Side } from '@opening-trainer/core';
 import { useEffect, useMemo, useState } from 'react';
 import type { EcoData } from '../data/eco';
+import { keepStorage } from '../data/keep-storage';
 import {
   addPick,
   cardsInLessons,
@@ -204,7 +205,11 @@ function PickPanel({ data, eco, view, line, side, go }: PickPanelProps) {
     setAdding(true);
     setError(undefined);
     addPick(candidate).then(
-      () => go(`/repertoire?side=${side}`),
+      () => {
+        // Your data now matters: ask the browser to keep it (DIRECTIVES.md 1.16 §10).
+        keepStorage();
+        go(`/repertoire?side=${side}`);
+      },
       (e: unknown) => {
         setAdding(false);
         setError(errorMessage(e));

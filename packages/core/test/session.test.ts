@@ -381,6 +381,77 @@ describe('buildSession', () => {
   });
 });
 
+describe('show items: a learned card whose move was edited is shown once (DIRECTIVES 1.16 §4.2)', () => {
+  /** An entry showing a card's edited move: assisted, no grade, flag `shown`. */
+  const shown = (ts: number, cardKey: PositionKey): LogEntry => ({ ...entry(ts, cardKey, null), flags: ['shown'] });
+  const edited = (entries: [PositionKey, number][]) => new Map(entries);
+  const showSession = (rep: Repertoire, log: LogEntry[], edits: ReadonlyMap<PositionKey, number>, s = settings()) =>
+    buildSession(rep, splitLessons(rep, () => undefined, 6), replay(log, s), log, s, now, dayStart, edits);
+
+  test('new cards left today do not count a shown entry', () => {
+    const log = [shown(dayStart + HOUR, elsewhere[0]!), ...introducedOnly(elsewhere[1]!, dayStart + HOUR)];
+    expect(newCardsLeft(log, settings({ newPerDay: 10 }), now)).toBe(9);
+  });
+
+  test('an edit after the card\'s last log entry gives a show item before the reviews', () => {
+    const rep = repertoire(singleLine(long));
+    // Learned: l(0) and l(2), not due; l(4) introduced only, so due; l(2) edited after its last review.
+    const log = [...learned(l(0)), ...learned(l(2)), ...introducedOnly(l(4))];
+    const items = showSession(rep, log, edited([[l(2), now - 5 * MIN]]), settings({ newPerDay: 0 }));
+    expect(items.map((i) => i.kind)).toEqual(['show', 'review']);
+    const [show] = items;
+    expect(show!.side).toBe('white');
+    // The line plays itself to the card, which shows its (new) first accepted move.
+    expect(show!.steps.map((st) => st.key)).toEqual([0, 1, 2].map(l));
+    expect(modes(show!)).toEqual([
+      [l(0), 'auto'],
+      [l(2), 'new'],
+    ]);
+    expect(show!.steps.at(-1)).toMatchObject({ uci: rep.cards.get(l(2))!.accepted[0], accepted: rep.cards.get(l(2))!.accepted });
+  });
+
+  test('a shown card is not shown again: its last log entry is after the edit', () => {
+    const rep = repertoire(singleLine(long));
+    const edit = now - 5 * MIN;
+    const log = [...learned(l(2)), shown(now - MIN, l(2))];
+    expect(showSession(rep, log, edited([[l(2), edit]]), settings({ newPerDay: 0 }))).toEqual([]);
+    // A review after the edit counts too; an edit at the same moment as the last entry is not after it.
+    expect(showSession(rep, [...learned(l(2)), entry(now - MIN, l(2), 'good')], edited([[l(2), edit]]), settings({ newPerDay: 0 }))).toEqual([]);
+    expect(showSession(rep, learned(l(2)), edited([[l(2), now - 10 * MIN]]), settings({ newPerDay: 0 }))).toEqual([]);
+  });
+
+  test('a card with no state, or not in the repertoire, is not shown', () => {
+    const rep = repertoire(singleLine(long));
+    const log = learned(elsewhere[0]!);
+    const items = showSession(rep, log, edited([[l(2), now - 5 * MIN], [elsewhere[0]!, now - 5 * MIN]]), settings({ newPerDay: 0 }));
+    expect(items).toEqual([]);
+  });
+
+  test('show items do not count toward the session size; at most the session size of them, the most reached first, in repertoire order', () => {
+    const rep = repertoire(singleLine(long));
+    const cards = [0, 2, 4, 6].map(l);
+    // All four learned and edited; l(8) and l(10) introduced only, so due.
+    const log = [...cards.flatMap((c) => learned(c)), ...introducedOnly(l(8)), ...introducedOnly(l(10))];
+    const edits = edited(cards.map((c) => [c, now - 5 * MIN]));
+    const items = showSession(rep, log, edits, settings({ newPerDay: 0, sessionSize: 2 }));
+    expect(items.map((i) => i.kind)).toEqual(['show', 'show', 'review']);
+    // Equal reach: repertoire order decides which two.
+    expect(items.slice(0, 2).map((i) => i.steps.at(-1)!.key)).toEqual([l(0), l(2)]);
+    // The review still asks both due cards.
+    expect(modes(items[2]!).filter(([, m]) => m === 'due')).toEqual([
+      [l(8), 'due'],
+      [l(10), 'due'],
+    ]);
+  });
+
+  test('without edits there are no show items', () => {
+    const rep = repertoire(singleLine(long));
+    const log = learned(l(2));
+    const s = settings({ newPerDay: 0 });
+    expect(buildSession(rep, [], replay(log, s), log, s, now, dayStart)).toEqual([]);
+  });
+});
+
 describe('learningItems', () => {
   test('learning cards that fall due come back as one-card items', () => {
     const rep = repertoire(singleLine(long));

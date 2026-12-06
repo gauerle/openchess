@@ -2,6 +2,7 @@ import { gameDataLine, type OpeningData, type PositionKey } from '@opening-train
 import indexUrl from '../../../../data/wikibooks/index.json?url';
 import { now } from '../clock';
 import { db, type Explanation } from '../data/db';
+import { MIN_GAMES } from '../data/settings';
 
 /*
  * Wikibooks "Chess Opening Theory" excerpts (DIRECTIVES.md §6, breadboard N11): the shipped index
@@ -216,7 +217,7 @@ export function explainPosition(
   path: readonly PositionKey[],
 ): PositionExplanation {
   const last = path.at(-1);
-  const gameData = last === undefined ? undefined : gameDataLine(data, last, path.length - 1);
+  const gameData = last === undefined ? undefined : gameDataLine(data, last, path.length - 1, MIN_GAMES);
   const line = gameData ? { gameData } : {};
   if (!index) return { kind: 'unavailable', ...line };
   const found = pageFor(index, path);

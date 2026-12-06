@@ -196,7 +196,7 @@ describe('explainPosition', () => {
     expect(explainPosition(index, data, [K0, K1, K2])).toEqual({
       kind: 'page',
       page: P2,
-      gameData: 'Next move at your level: 2.Nf3 in 100% of games (from game data)',
+      gameData: 'Next move at your level: 2.Nf3 in 100% of 800 games (from game data)',
     });
   });
 
@@ -204,15 +204,22 @@ describe('explainPosition', () => {
     expect(explainPosition(index, data, [K0, K1, K2, K3])).toEqual({
       kind: 'none',
       nearest: P2,
-      gameData: 'Next move at your level: 2…d6 in 100% of games (from game data)',
+      gameData: 'Next move at your level: 2…d6 in 100% of 600 games (from game data)',
     });
     expect(explainPosition(index, data, [K0])).toEqual({ kind: 'none' });
+  });
+
+  it('states no share from fewer than 50 games (DIRECTIVES 1.16 §4.4)', () => {
+    const few = openingDataFromRows([], [[K3, 49, null, null, null]], [[K3, 'd7d6', 'd6', K4, 49, 20, 9, 20]]);
+    expect(explainPosition(index, few, [K0, K1, K2, K3])).toMatchObject({
+      gameData: 'Next move at your level: 2…d6, few games (49) (from game data)',
+    });
   });
 
   it('is unavailable, with the game-data line, when the index could not be loaded', () => {
     expect(explainPosition(undefined, data, [K0, K1, K2])).toEqual({
       kind: 'unavailable',
-      gameData: 'Next move at your level: 2.Nf3 in 100% of games (from game data)',
+      gameData: 'Next move at your level: 2.Nf3 in 100% of 800 games (from game data)',
     });
   });
 });

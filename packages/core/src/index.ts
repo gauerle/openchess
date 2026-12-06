@@ -51,6 +51,7 @@ export {
   endedLabel,
   formatEval,
   gameDataLine,
+  gamesText,
   lineEndText,
   nameLabel,
   percent,

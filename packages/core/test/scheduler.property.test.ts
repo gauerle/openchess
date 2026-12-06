@@ -37,7 +37,7 @@ function entryArb(gap: fc.Arbitrary<number>) {
     key: fc.constantFrom(...keys),
     grade: fc.constantFrom<(Grade | null)[]>(null, null, 'again', 'hard', 'good', 'good', 'good'),
     assisted: fc.boolean(),
-    flags: fc.subarray(['introduced', 'slip']),
+    flags: fc.subarray(['introduced', 'slip', 'shown']),
   });
 }
 
@@ -156,6 +156,21 @@ describe('scheduler properties', () => {
         const ts = log.at(-1)?.ts ?? t0;
         const e: LogEntry = { v: 1, ts, cardKey: extra.key, move: 'e2e4', grade: extra.grade, assisted: extra.assisted, flags: extra.flags, source: 'drill' };
         expect(appendEntry(replay(log, s), log, e, s)).toEqual(replay([...log, e], s));
+      }),
+    );
+  });
+
+  it('shown entries (DIRECTIVES 1.16) anywhere in the log never change the replay', () => {
+    const shownArb = fc.array(fc.record({ at: fc.nat(), gap: anyGap, key: fc.constantFrom(...keys) }), { maxLength: 10 });
+    fc.assert(
+      fc.property(unsortedLog, shownArb, settingsArb, (log, shown, s) => {
+        const withShown = [...log];
+        for (const { at, gap, key } of shown) {
+          const i = at % (withShown.length + 1);
+          const ts = (withShown[i]?.ts ?? t0) + gap;
+          withShown.splice(i, 0, { v: 1, ts, cardKey: key, move: 'e2e4', grade: null, assisted: true, flags: ['shown'], source: 'drill' });
+        }
+        expect(replay(withShown, s)).toEqual(replay(log, s));
       }),
     );
   });

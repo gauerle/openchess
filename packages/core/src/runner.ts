@@ -9,7 +9,8 @@ import type { Grade, LogEntry } from './scheduler';
 
 /**
  * How a step is run: `auto` plays itself, `check` is asked and logged only when missed, `due` is
- * asked and graded, `new` shows the move to play (an introduction).
+ * asked and graded, `new` shows the move to play (an introduction, or in a `show` item an edited
+ * learned card shown once).
  */
 export type StepMode = 'auto' | 'check' | 'due' | 'new';
 
@@ -26,9 +27,13 @@ export interface ItemStep {
   accepted: string[];
 }
 
-/** One line from the start, run step by step (DIRECTIVES §5.3). */
+/**
+ * One line from the start, run step by step (DIRECTIVES §5.3). Kind `show`: a learned card whose
+ * accepted move was edited, shown once with its new move (its `new` step logs flag `shown`, not
+ * `introduced`; DIRECTIVES 1.16 §4.2).
+ */
 export interface Item {
-  kind: 'review' | 'lesson-intro' | 'lesson-quiz' | 'retry' | 'learning';
+  kind: 'review' | 'lesson-intro' | 'lesson-quiz' | 'retry' | 'learning' | 'show';
   side: Side;
   steps: ItemStep[];
   lessonId?: string;
@@ -301,7 +306,7 @@ export function playMove(s: RunnerState, played: string, now: number, order?: Or
   if (s.revealed) return step.accepted.includes(uci) ? goOn() : { state: s, effects };
   if (step.mode === 'new') {
     if (uci !== step.uci) return { state: s, effects };
-    log(s, step, uci, null, now, ['introduced'], effects);
+    log(s, step, uci, null, now, [s.item.kind === 'show' ? 'shown' : 'introduced'], effects);
     return enter(s, s.index + 1, now, effects);
   }
   if (step.accepted.includes(uci)) {

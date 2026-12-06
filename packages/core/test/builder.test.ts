@@ -94,7 +94,8 @@ describe('positionView at your turn', () => {
   it('lists the moves by games, then uci, with their share and results, and marks your move', () => {
     const rep = buildRepertoire(replies, noBook, [kingsPawn], none, settings(5));
     const view = positionView(replies, rep, 'white', start);
-    expect(view).toMatchObject({ key: start, side: 'white', turn: 'yours', card: rep.cards.get(start) });
+    // `games`: the in-band games from the position, which every share rests on.
+    expect(view).toMatchObject({ key: start, side: 'white', turn: 'yours', card: rep.cards.get(start), games: 2500 });
     expect(view.moves.map((m) => [m.uci, m.san, m.games, m.mine])).toEqual([
       ['d2d4', 'd4', 1000, false],
       ['e2e4', 'e4', 1000, true],

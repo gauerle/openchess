@@ -199,6 +199,27 @@ describe('item runner', () => {
     ]);
   });
 
+  test('a show item (an edited learned card, DIRECTIVES 1.16) logs its shown move with the shown flag', () => {
+    const steps = lineSteps('white', ['e4', 'e5', 'Nf3'], { 2: 'new' });
+    const [first, reply, card] = steps as [ItemStep, ItemStep, ItemStep];
+    const start = startItem({ kind: 'show', side: 'white', steps }, t0);
+    expect(start.effects).toEqual([
+      { kind: 'auto', uci: first.uci },
+      { kind: 'auto', uci: reply.uci },
+      { kind: 'prompt', key: card.key, mode: 'new' },
+      { kind: 'show', key: card.key, uci: card.uci },
+    ]);
+    expect(playMove(start.state, 'b1c3', t0 + SECOND).effects).toEqual([]);
+    const played = playMove(start.state, card.uci, t0 + 2 * SECOND);
+    expect(played.effects).toEqual([
+      {
+        kind: 'log',
+        entry: { v: 1, ts: t0 + 2 * SECOND, cardKey: card.key, move: card.uci, grade: null, assisted: true, flags: ['shown'], source: 'drill' },
+      },
+      { kind: 'done' },
+    ]);
+  });
+
   test('another accepted move resets the board to the line before the reply', () => {
     const steps = abc.map((st, i) => (i === 0 ? { ...st, accepted: ['e2e4', 'd2d4'] } : st));
     const start = startItem(review(steps), t0);

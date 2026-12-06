@@ -3,6 +3,7 @@ import type { LogEntry, Pick, PositionKey } from '@opening-trainer/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKUP_FORMAT, backupFileName, exportAll, importAll, parseBackup, readBackup, type Backup } from './backup';
 import { appendLog, db, type Explanation, type StoredAccepted } from './db';
+import { lastExport, LAST_EXPORT_KEY, recordExport } from './last-export';
 import { addPick } from './repertoire-store';
 import { readLog } from './review-log';
 import { defaultSettings, type Settings } from './settings';
@@ -95,6 +96,12 @@ afterEach(() => {
 describe('parseBackup', () => {
   it('reads a valid backup', () => {
     expect(parseBackup(text(BACKUP))).toEqual({ ok: true, value: BACKUP });
+  });
+
+  it('reads an edited card shown once: grade null, assisted, flag shown (DIRECTIVES 1.16)', () => {
+    const shown = entry(90_000, { grade: null, assisted: true, flags: ['shown'] });
+    const withShown = { ...BACKUP, reviewLog: [...LOG, shown] };
+    expect(parseBackup(text(withShown))).toEqual({ ok: true, value: withShown });
   });
 
   it('drops fields it does not know (a log entry id, a settings row id)', () => {
@@ -229,6 +236,26 @@ describe('readBackup and exportAll', () => {
     const blob = await exportAll(BACKUP.exportedAt);
     expect(blob.type).toBe('application/json');
     expect(parseBackup(await blob.text())).toEqual({ ok: true, value: BACKUP });
+  });
+});
+
+describe('the last export time (DIRECTIVES 1.16 §10)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('is no part of a backup, and an import leaves it as it was', async () => {
+    const items = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v) });
+    await seed();
+    recordExport(BACKUP.exportedAt);
+    const exported = await (await exportAll(BACKUP.exportedAt)).text();
+    expect(exported).not.toContain(LAST_EXPORT_KEY);
+    expect(Object.keys(JSON.parse(exported) as object).sort()).toEqual(
+      ['exportedAt', 'format', 'picks', 'repertoire', 'reviewLog', 'settings', 'v'],
+    );
+    await importAll({ ...BACKUP, exportedAt: 5 });
+    expect(lastExport()).toBe(BACKUP.exportedAt);
   });
 });
 

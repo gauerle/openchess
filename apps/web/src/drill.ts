@@ -14,7 +14,6 @@ import {
   lineEndText,
   localDayStart,
   nameLabel,
-  newCardsLeft,
   orderResult,
   percent,
   playFromKey,
@@ -25,7 +24,6 @@ import {
   replay,
   retryItem,
   startItem,
-  type AcceptedEntry,
   type Card,
   type CardState,
   type Effect,
@@ -43,6 +41,7 @@ import {
   type StepMode,
 } from '@opening-trainer/core';
 import { Chess } from 'chessops/chess';
+import type { StoredAccepted } from './data/db';
 import { repertoireSettings, type Settings } from './data/settings';
 import { knownEvaluation, type SourcedEvaluation } from './services/evals';
 
@@ -70,9 +69,15 @@ export function sessionSettings(settings: Settings, dayStartOffset: number): Ses
   };
 }
 
-/** Home's counts at `now`: cards of the repertoire due now, and new cards left today. */
+/**
+ * Home's counts at `now`: cards of the repertoire due now, and the new cards a session started now
+ * would introduce (DIRECTIVES.md 1.16): the `new` steps of `buildSession`'s lesson introductions,
+ * whole lessons in order until the first that does not fit (1.9), within `newCardsLeft`. It can be
+ * 0 while the day's limit is not used up.
+ */
 export function todayCounts(
   rep: Repertoire,
+  lessons: readonly Lesson[],
   log: readonly LogEntry[],
   s: SessionSettings,
   now: number,
@@ -83,7 +88,11 @@ export function todayCounts(
     const state = states.get(key);
     if (state !== undefined && isDue(state, now, s)) due++;
   }
-  return { due, newLeft: newCardsLeft(log, s, now) };
+  const items = buildSession(rep, lessons, states, log, s, now, localDayStart(now, s.dayStartOffset));
+  const newLeft = items
+    .filter((item) => item.kind === 'lesson-intro')
+    .reduce((n, item) => n + item.steps.filter((st) => st.mode === 'new').length, 0);
+  return { due, newLeft };
 }
 
 /**
@@ -150,7 +159,8 @@ export interface DrillInput {
   rep: Repertoire;
   lessons: readonly Lesson[];
   picks: readonly Pick[];
-  accepted: ReadonlyMap<PositionKey, AcceptedEntry>;
+  /** The stored accepted moves, with when each was stored (an edited learned card is shown once, DIRECTIVES.md 1.16). */
+  accepted: ReadonlyMap<PositionKey, StoredAccepted>;
   settings: Settings;
   /** The review log as stored when the session starts. */
   log: readonly LogEntry[];
@@ -229,8 +239,9 @@ export interface DrillView {
   lineEnds?: { why: string; next?: string };
   /**
    * The position for the Wikibooks panel of a lesson, as the positions from the start to it: at an
-   * introduction, the position after the move shown; where a lesson's line ends, the position on
-   * the board (after its last move). Never in a review (DIRECTIVES.md 1.10 §5.3, 1.12 §6).
+   * introduction (and at the show step of an edited learned card, DIRECTIVES.md 1.16), the
+   * position after the move shown; where a lesson's line ends, the position on the board (after
+   * its last move). Never in a review (DIRECTIVES.md 1.10 §5.3, 1.12 §6).
    */
   explain?: { path: PositionKey[] };
   /** The item's misses, once it has ended (status `misses`) or the session stopped (`error`). */
@@ -326,7 +337,11 @@ export class DrillSession {
     this.log = [...input.log];
     this.states = replay(this.log, this.s);
     const dayStart = localDayStart(now, this.s.dayStartOffset);
-    this.items = buildSession(input.rep, input.lessons, this.states, this.log, this.s, now, dayStart);
+    // When each position's accepted moves were last changed by an edit: a learned card edited
+    // after its last log entry is shown once with its new move (DIRECTIVES.md 1.16 §4.2).
+    const edits = new Map<PositionKey, number>();
+    for (const [key, entry] of input.accepted) if (entry.source === 'edited') edits.set(key, entry.ts);
+    this.items = buildSession(input.rep, input.lessons, this.states, this.log, this.s, now, dayStart, edits);
     this.nextItem(now, []);
   }
 
@@ -352,7 +367,8 @@ export class DrillSession {
   }
 
   /**
-   * The lesson position to explain (Wikibooks excerpt or game-data line): at an introduction, the
+   * The lesson position to explain (Wikibooks excerpt or game-data line): at an introduction, or
+   * at the show step of an edited learned card (the lesson rule, DIRECTIVES.md 1.16), the
    * position after the move shown (learning 1…c5 shows the page after 1…c5); where a lesson's line
    * ends, the position on the board. Nothing at a `due`, `check` or `follow-up` prompt, answered or
    * not: an excerpt could name the answer or the moves of later cards in the item (DIRECTIVES.md

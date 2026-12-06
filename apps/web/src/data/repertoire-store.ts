@@ -22,12 +22,20 @@ import { makeSan } from 'chessops/san';
 import { parseUci } from 'chessops/util';
 import { liveQuery } from 'dexie';
 import { useEffect, useMemo, useState } from 'react';
-import { db } from './db';
+import { db, type StoredAccepted } from './db';
 import { repertoireSettings, withDefaults, type Settings } from './settings';
 
 /** Stores a pick; returns its id. */
 export async function addPick(p: Omit<Pick, 'id'>): Promise<number> {
   return db.picks.add({ side: p.side, eco: p.eco, name: p.name, sans: [...p.sans] });
+}
+
+/**
+ * Removes a pick (DIRECTIVES.md 1.16 §4.2): only its `picks` row. The review log and the accepted
+ * moves stay, so adding the same pick again brings its cards back with their history.
+ */
+export async function removePick(id: number): Promise<void> {
+  await db.picks.delete(id);
 }
 
 /**
@@ -97,10 +105,13 @@ export async function editAccepted(
   });
 }
 
-/** What the repertoire is built from: picks, accepted moves and settings, as stored. */
+/**
+ * What the repertoire is built from: picks, accepted moves (with the time each was stored, so an
+ * edited learned card can be shown once, DIRECTIVES.md 1.16) and settings, as stored.
+ */
 export interface Stored {
   picks: Pick[];
-  accepted: Map<PositionKey, AcceptedEntry>;
+  accepted: Map<PositionKey, StoredAccepted>;
   settings: Settings;
 }
 
@@ -111,8 +122,8 @@ export async function readStored(): Promise<Stored> {
     db.repertoire.toArray(),
     db.settings.get('settings'),
   ]);
-  const accepted = new Map<PositionKey, AcceptedEntry>();
-  for (const { key, moves, source } of entries) accepted.set(key, { key, moves, source });
+  const accepted = new Map<PositionKey, StoredAccepted>();
+  for (const { key, moves, source, ts } of entries) accepted.set(key, { key, moves, source, ts });
   return { picks, accepted, settings: withDefaults(settings) };
 }
 
@@ -138,9 +149,25 @@ export function learnedDropped(
   key: PositionKey,
   moves: string[],
 ): PositionKey[] {
-  const accepted = new Map(view.accepted);
+  const accepted = new Map<PositionKey, AcceptedEntry>(view.accepted);
   accepted.set(key, { key, moves, source: 'edited' });
   const after = buildRepertoire(data, eco, view.picks, accepted, repertoireSettings(view.settings));
+  return droppedCards(view.rep, after).filter((k) => states.has(k));
+}
+
+/**
+ * The learned cards (those with a state in `states`) that would leave the repertoire if the pick
+ * `pickId` were removed (DIRECTIVES.md 1.16 §4.2).
+ */
+export function pickDropped(
+  data: OpeningData,
+  eco: EcoGraph,
+  view: Stored & { rep: Repertoire },
+  states: ReadonlyMap<PositionKey, unknown>,
+  pickId: number,
+): PositionKey[] {
+  const picks = view.picks.filter((p) => p.id !== pickId);
+  const after = buildRepertoire(data, eco, picks, view.accepted, repertoireSettings(view.settings));
   return droppedCards(view.rep, after).filter((k) => states.has(k));
 }
 

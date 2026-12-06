@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { dayStartOffset, now } from '../clock';
 import { DrillWriter } from '../data/drill-writer';
 import type { EcoData } from '../data/eco';
+import { keepStorage } from '../data/keep-storage';
 import { useRepertoire, type RepertoireView } from '../data/repertoire-store';
 import { useReviewLog } from '../data/review-log';
 import { DrillSession, revealText, type DrillView, type Write } from '../drill';
@@ -110,6 +111,8 @@ function DrillScreen({ view, log }: DrillScreenProps) {
     checks.mount();
     return () => checks.unmount();
   }, [checks]);
+  // A session has started: ask the browser to keep your data (once per page load, DIRECTIVES.md 1.16 §10).
+  useEffect(() => keepStorage(), []);
 
   const wikiIndex = useWikibooksIndex();
   const v = session.view;

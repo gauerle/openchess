@@ -8,7 +8,6 @@ import {
   openingDataFromRows,
   replay,
   splitLessons,
-  type AcceptedEntry,
   type CardState,
   type LogEntry,
   type MoveRow,
@@ -19,7 +18,7 @@ import {
 } from '@opening-trainer/core';
 import initSqlJs from 'sql.js';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { db } from './data/db';
+import { db, type StoredAccepted } from './data/db';
 import { DrillWriter } from './data/drill-writer';
 import { loadBundle } from './data/bundle';
 import { loadEco, type EcoData } from './data/eco';
@@ -204,7 +203,7 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
   const pick: Pick = { id: 1, side: 'white', eco: 'C50', name: 'Line 1', sans: line };
   const settings: Settings = defaultSettings;
 
-  function input(log: LogEntry[] = [], accepted = new Map<PositionKey, AcceptedEntry>(), d: OpeningData = data): DrillInput {
+  function input(log: LogEntry[] = [], accepted = new Map<PositionKey, StoredAccepted>(), d: OpeningData = data): DrillInput {
     const rep = buildRepertoire(d, noNames, [pick], accepted, repertoireSettings(settings));
     const lessons = splitLessons(rep, () => undefined, settings.lessonLength);
     return { data: d, rep, lessons, picks: [pick], accepted, settings, log, dayStartOffset: OFFSET };
@@ -334,10 +333,10 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     const played = miss?.played.path ?? [];
     // No page after either move: the nearest page is the same for both, so only yours is shown.
     expect(missExplanations(noPage, inp.data, yours, played)).toEqual({
-      yours: { kind: 'none', nearest: noPage.pages[0], gameData: 'Next move at your level: 2…Nc6 in 100% of games (from game data)' },
+      yours: { kind: 'none', nearest: noPage.pages[0], gameData: 'Next move at your level: 2…Nc6 in 100% of 1,000 games (from game data)' },
     });
     expect(missExplanations(withPage, inp.data, yours, played)).toEqual({
-      yours: { kind: 'page', page: withPage.pages[1], gameData: 'Next move at your level: 2…Nc6 in 100% of games (from game data)' },
+      yours: { kind: 'page', page: withPage.pages[1], gameData: 'Next move at your level: 2…Nc6 in 100% of 1,000 games (from game data)' },
       played: { kind: 'page', page: withPage.pages[2] },
     });
   });
@@ -396,7 +395,7 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
   });
 
   it('keeps a move you chose yourself as your choice when it is introduced', () => {
-    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['g1f3'], source: 'edited' }]]);
+    const accepted = new Map<PositionKey, StoredAccepted>([[k(2), { key: k(2), moves: ['g1f3'], source: 'edited', ts: T0 - DAY }]]);
     const inp = input([], accepted);
     let t = T0;
     const writes = answerAll(new DrillSession(inp, t), () => ++t, inp);
@@ -415,7 +414,7 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
 
   it('introduces the move you chose instead of the picked one, and keeps it your choice', () => {
     // 2.Bc4 chosen in the line builder at the card after 1.e4 e5 (the pick plays 2.Nf3).
-    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited' }]]);
+    const accepted = new Map<PositionKey, StoredAccepted>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited', ts: T0 - DAY }]]);
     const inp = input([], accepted);
     expect([...inp.rep.cards.keys()]).toEqual([k(0), k(2)]);
     let t = T0;
@@ -436,13 +435,31 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     const log = learnedLog();
     const before = replay(log, sessionSettings(settings, OFFSET)).get(k(2));
     expect(before).toBeDefined();
-    // 2.Nf3 learned, then changed to 2.Bc4: the card after 1.e4 e5 is the same position, so the
-    // same card; the card after 2.Nf3 Nc6 is no longer in the repertoire (its log stays).
-    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited' }]]);
+    // 2.Nf3 learned, then changed to 2.Bc4 a minute before the session: the card after 1.e4 e5 is
+    // the same position, so the same card; the card after 2.Nf3 Nc6 is no longer in the
+    // repertoire (its log stays).
     let t = T0 + 10 * DAY;
+    const accepted = new Map<PositionKey, StoredAccepted>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited', ts: t - MIN }]]);
     const inp = input(log, accepted);
     expect(inp.rep.cards.has(k(4))).toBe(false);
     const session = new DrillSession(inp, t);
+
+    // Shown once with its new move (DIRECTIVES 1.16 §4.2), as a lesson step: assisted, the
+    // Wikibooks panel after the move, logged with the shown flag; the accepted move stays your choice.
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'new', show: { uci: 'f1c4', text: '2.Bc4' } });
+    expect(session.view.board).toMatchObject({ fen: k(2), arrow: ['f1', 'c4'] });
+    expect(session.view.info?.reason).toBe('Your choice');
+    expect(session.view.explain).toEqual({ path: [k(0), k(1), k(2), afterBc4] });
+    // The old move is not taken here.
+    expect(session.move('g1f3', ++t)).toEqual([]);
+    const shown = session.move('f1c4', ++t);
+    expect(shown).toEqual([
+      { kind: 'log', entry: { v: 1, ts: t, cardKey: k(2), move: 'f1c4', grade: null, assisted: true, flags: ['shown'], source: 'drill' } },
+    ]);
+    // The schedule is kept.
+    expect(session.cardStates.get(k(2))).toEqual(before);
+
+    // Then the reviews, as before.
     expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
     session.move('e2e4', ++t);
     expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
@@ -459,6 +476,14 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     // The review continues the card's history: one more review on the state it had.
     expect(session.cardStates.get(k(2))).toMatchObject({ introducedAt: before?.introducedAt, fsrs: { reps: (before?.fsrs?.reps ?? 0) + 1 } });
     expect(before?.fsrs?.reps).toBeGreaterThan(0);
+    const rest = answerAll(session, () => ++t, inp);
+    // A shown card is no new card.
+    expect(session.view.summary).toMatchObject({ learned: 0, reviewed: 2 });
+
+    // The next session does not show it again.
+    const later = [...log, ...logs(shown), ...logs(writes), ...logs(rest)];
+    const next = new DrillSession(input(later, accepted), t + 10 * DAY);
+    expect(next.view.prompt?.mode).toBe('due');
   });
 
   it('a sound other order whose most played reply leads back asks for the move you skipped', () => {
@@ -850,7 +875,7 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
   });
 
   it('puts the board back on the line, without a last move, after another accepted move', () => {
-    const accepted = new Map<PositionKey, AcceptedEntry>([[k(2), { key: k(2), moves: ['g1f3', 'b1c3'], source: 'edited' }]]);
+    const accepted = new Map<PositionKey, StoredAccepted>([[k(2), { key: k(2), moves: ['g1f3', 'b1c3'], source: 'edited', ts: T0 - DAY }]]);
     const log = learnedLog();
     let t = T0 + 10 * DAY;
     const session = new DrillSession(input(log, accepted), t);
@@ -914,12 +939,30 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     expect(session.view.status).toBe('error');
   });
 
-  it('counts due cards and new cards left today', () => {
+  it('counts due cards, and the new cards the next session would introduce (DIRECTIVES 1.16)', () => {
     const s = sessionSettings(settings, OFFSET);
-    expect(todayCounts(input().rep, [], s, T0)).toEqual({ due: 0, newLeft: 10 });
+    const counts = (log: LogEntry[], at: number, ss = s) => {
+      const inp = input(log);
+      return todayCounts(inp.rep, inp.lessons, log, ss, at);
+    };
+    // One lesson of three cards: the session introduces three, though ten are left today.
+    expect(counts([], T0)).toEqual({ due: 0, newLeft: 3 });
+    let t = T0;
+    const fresh = input();
+    const intro = logs(answerAll(new DrillSession(fresh, t), () => ++t, fresh)).filter((e) => e.grade === null);
+    expect(intro).toHaveLength(3);
+    // Every card already introduced: none, the day's limit not used up or a new day.
     const log = learnedLog();
-    expect(todayCounts(input(log).rep, log, s, T0 + 10 * DAY)).toEqual({ due: 3, newLeft: 10 });
-    expect(todayCounts(input(log).rep, log, s, T0 - DAY + 30 * MIN)).toEqual({ due: 0, newLeft: 7 });
+    expect(counts(log, T0 + 10 * DAY)).toEqual({ due: 3, newLeft: 0 });
+    expect(counts(log, T0 - DAY + 30 * MIN)).toEqual({ due: 0, newLeft: 0 });
+    // Eight cards elsewhere introduced today: two left, and the three-card lesson does not fit.
+    const elsewhere = ['d4', 'c4', 'Nf3', 'g3', 'b3', 'f4', 'Nc3', 'b4'].map((san) => key([san]));
+    const busy: LogEntry[] = elsewhere.map((cardKey, i) => ({
+      v: 1, ts: T0 - HOUR + i, cardKey, move: 'e7e5', grade: null, assisted: true, flags: ['introduced'], source: 'drill',
+    }));
+    expect(counts(busy, T0)).toEqual({ due: 0, newLeft: 0 });
+    // A smaller daily limit on a day with nothing introduced: the lesson is cut to it.
+    expect(counts([], T0, { ...s, newPerDay: 2 })).toEqual({ due: 0, newLeft: 2 });
   });
 });
 
@@ -937,7 +980,7 @@ describe('a session on the committed bundle (Black: Sicilian Defense)', () => {
   });
 
   function input(log: LogEntry[]): DrillInput {
-    const stored = { picks: [sicilian], accepted: new Map<PositionKey, AcceptedEntry>(), settings: defaultSettings };
+    const stored = { picks: [sicilian], accepted: new Map<PositionKey, StoredAccepted>(), settings: defaultSettings };
     const { rep, lessons } = buildView(data, eco.graph, stored);
     return { data, rep, lessons, picks: stored.picks, accepted: stored.accepted, settings: defaultSettings, log, dayStartOffset: OFFSET };
   }
@@ -978,12 +1021,16 @@ describe('a session on the committed bundle (Black: Sicilian Defense)', () => {
 
     const s = sessionSettings(defaultSettings, OFFSET);
     t += 10 * MIN;
-    expect(todayCounts(first.rep, learned, s, t)).toEqual({ due: introduced.length, newLeft: 10 - introduced.length });
-
+    const home = todayCounts(first.rep, first.lessons, learned, s, t);
+    expect(home.due).toBe(introduced.length);
+    expect(home.newLeft).toBeLessThanOrEqual(10 - introduced.length);
     const second = input(learned);
+
     const review = new DrillSession(second, t);
     const reviewed = logs(answerAll(review, () => (t += 2000), second));
     expect(reviewed.filter((e) => e.grade === 'good').length).toBeGreaterThan(0);
+    // Home's new count was what this session introduced (DIRECTIVES 1.16).
+    expect(reviewed.filter((e) => e.flags.includes('introduced')).length).toBe(home.newLeft);
     expect(review.view.summary).toMatchObject({ reviewed: introduced.length, failed: 0 });
   });
 });

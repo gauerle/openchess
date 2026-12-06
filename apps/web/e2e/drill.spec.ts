@@ -75,7 +75,11 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await expect(page).toHaveURL(/#\/repertoire/);
 
   await page.getByRole('link', { name: 'Home' }).click();
-  await expect(page.getByText('10 new cards left today')).toBeVisible();
+  // The new cards the first session will introduce: whole lessons within the 10 of the day.
+  const firstText = await page.getByText(/^\d+ new cards? left today$/).textContent();
+  const firstNew = Number(firstText?.split(' ')[0]);
+  expect(firstNew).toBeGreaterThan(0);
+  expect(firstNew).toBeLessThanOrEqual(10);
   await expect(page.getByText('0 cards due')).toBeVisible();
   await page.getByRole('link', { name: 'Start session' }).click();
 
@@ -100,14 +104,18 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await expect(page.getByTestId('failed')).toHaveText('0');
   await expect(page.getByText('Next card due in 10 min')).toBeVisible();
   const learned = Number(await page.getByTestId('learned').textContent());
-  expect(learned).toBeGreaterThan(0);
-  expect(learned).toBeLessThanOrEqual(10);
+  expect(learned).toBe(firstNew);
 
   // The lesson quiz put each card in its 10-minute learning step.
   await page.clock.fastForward('00:10:00');
   await page.getByRole('link', { name: 'Back home' }).click();
   await expect(page.getByText(`${learned} card${learned === 1 ? '' : 's'} due`)).toBeVisible();
-  await expect(page.getByText(`${10 - learned} new card${10 - learned === 1 ? '' : 's'} left today`)).toBeVisible();
+  // Home's new count is what the next session introduces (DIRECTIVES.md 1.16): whole lessons in
+  // order, the first that does not fit stops, so it can be below what is left of the day's limit.
+  const newText = await page.getByText(/^\d+ new cards? left today$/).textContent();
+  const nextNew = Number(newText?.split(' ')[0]);
+  expect(nextNew).toBeLessThanOrEqual(10 - learned);
+  await expect(page.getByTestId('last-export')).toHaveText('No export yet · Back up');
   await page.getByRole('link', { name: 'Start session' }).click();
 
   // A move into a position the bundle does not have: with the cloud and Stockfish blocked there
@@ -134,16 +142,38 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   // or the nearest one). The move you played follows when its page differs (unit-tested).
   const mineText = new RegExp(`^Your move \\d+…${playFromKey(card as PositionKey, mine)?.san}$`);
   let checked = false;
-  await runSession(page, known, async () => {
-    if (checked) return;
-    checked = true;
-    const miss = page.getByRole('region', { name: mineText });
-    await expect(miss).toBeVisible();
-    await expect(miss.getByTestId('wikibooks-excerpt').or(miss.getByText('No explanation for this position.')).first()).toBeVisible();
-  });
+  const introduced = new Set<string>();
+  await runSession(
+    page,
+    known,
+    async () => {
+      if (checked) return;
+      checked = true;
+      const miss = page.getByRole('region', { name: mineText });
+      await expect(miss).toBeVisible();
+      await expect(miss.getByTestId('wikibooks-excerpt').or(miss.getByText('No explanation for this position.')).first()).toBeVisible();
+    },
+    async (key, mode) => {
+      if (mode === 'new') introduced.add(key);
+      return false;
+    },
+  );
   expect(checked).toBe(true);
   await expect(page.getByTestId('reviewed')).toHaveText(String(learned));
   await expect(page.getByTestId('failed')).toHaveText('1');
+  expect(introduced.size).toBe(nextNew);
+
+  // Remove a pick (DIRECTIVES.md 1.16): removing the Sicilian would drop the cards learned above,
+  // so it asks first, with the builder's question; Cancel keeps it.
+  await page.getByRole('link', { name: 'Repertoire' }).click();
+  await page.getByRole('button', { name: 'Remove pick Sicilian Defense as Black' }).click();
+  const removal = page.getByTestId('drop-warning');
+  await expect(removal).toContainText(/^This removes \d+ learned cards from your repertoire\. Their history is kept if you switch back\./);
+  await expect(removal.getByRole('button', { name: 'Change it' })).toBeVisible();
+  await removal.getByRole('button', { name: 'Cancel' }).click();
+  await expect(removal).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Remove pick Sicilian Defense as Black' })).toBeEnabled();
+  await expect(page.getByText(/^\d+ cards in \d+ lessons$/)).not.toHaveText('0 cards in 0 lessons');
 
   // A change that drops learned cards asks first (DIRECTIVES.md 1.14): at your first move, 1…e5
   // instead of 1…c5 would drop the Sicilian cards learned above. Cancel keeps 1…c5; "Change it"
@@ -206,12 +236,28 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await expect(page.getByText(/^[1-9]\d* cards? due$/)).toBeVisible();
   await page.getByRole('link', { name: 'Start session' }).click();
-  // At the card: a review (its history is kept), where the old move is no longer accepted and the
-  // new one is.
+  // First the card is shown once with its new move, as a lesson step (DIRECTIVES.md 1.16), before
+  // the reviews; then, at its review (its history is kept), the old move is no longer accepted and
+  // the new one is.
   known.set(card, chosen);
+  let shownAt = -1;
   let atCard = false;
+  let prompts = 0;
   await runSession(page, known, undefined, async (key, mode) => {
-    if (key !== card || atCard) return false;
+    prompts++;
+    if (key !== card) return false;
+    if (mode === 'new') {
+      expect(shownAt).toBe(-1);
+      expect(atCard).toBe(false);
+      shownAt = prompts;
+      await expect(prompt).toHaveAttribute('data-uci', chosen);
+      await expect(prompt).toContainText(new RegExp(`Play \\d+…${chosenSan.replace(/[+#]/g, '\\$&')}`));
+      await expect(page.getByText('Your choice')).toBeVisible();
+      // The Wikibooks panel after the move, as in a lesson.
+      await expect(page.getByTestId('wikibooks')).toBeVisible();
+      return false;
+    }
+    if (atCard) return false;
     atCard = true;
     expect(mode).toBe('due');
     await playMove(page, mine);
@@ -219,6 +265,7 @@ test('pick an opening, learn its first lessons, review them, back up and restore
     await page.getByRole('button', { name: 'Slip — try again' }).click();
     return true;
   });
+  expect(shownAt).toBeGreaterThan(0);
   expect(atCard).toBe(true);
   await expect(page.getByTestId('failed')).toHaveText('0');
   // Backup: export, a file from another app changes nothing, clear storage, import; Home shows the
@@ -269,10 +316,16 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   });
   expect(download.suggestedFilename()).toBe(`opening-trainer-backup-${today}.json`);
   const file = await download.path();
-  const backup = JSON.parse(readFileSync(file, 'utf8')) as { format: string; reviewLog: unknown[]; picks: unknown[] };
+  const backup = JSON.parse(readFileSync(file, 'utf8')) as {
+    format: string;
+    reviewLog: { cardKey: string; flags: string[] }[];
+    picks: unknown[];
+  };
   expect(backup.format).toBe('opening-trainer-backup');
   expect(backup.reviewLog.length).toBeGreaterThan(0);
   expect(backup).not.toHaveProperty('explanations');
+  // The card was shown once: one entry with the shown flag.
+  expect(backup.reviewLog.filter((e) => e.cardKey === card && e.flags.includes('shown'))).toHaveLength(1);
 
   const chooser = page.getByLabel('Backup file');
   await chooser.setInputFiles({ name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{"format":"other"}') });
@@ -282,6 +335,9 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await expect(due).toHaveText(counts[0]!);
   await expect(newLeft).toHaveText(counts[1]!);
+  // Home shows the date of the last export, with the way to Backup (DIRECTIVES.md 1.16).
+  await expect(page.getByTestId('last-export')).toHaveText(`Last export: ${today} · Back up`);
+  await expect(page.getByTestId('last-export').getByRole('link', { name: 'Back up' })).toHaveAttribute('href', '#/backup');
 
   // Clear storage: the import goes into a new browser context, whose storage is empty, at the same
   // time on its clock. (Emptying the stores in place needs a reload, and a reload stops the timers
@@ -310,7 +366,11 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   // service worker's own offline start is the offline-sw project's test (e2e/offline.spec.ts).
   await empty.setOffline(true);
   await restored.getByRole('link', { name: 'Start session' }).click();
-  await runSession(restored, known);
+  // The edited card was shown once: it stays on its schedule and is not shown again.
+  await runSession(restored, known, undefined, async (key, mode) => {
+    if (key === card) expect(mode).not.toBe('new');
+    return false;
+  });
   await expect(restored.getByTestId('reviewed')).not.toHaveText('0');
   await expect(restored.getByTestId('failed')).toHaveText('0');
   await empty.close();

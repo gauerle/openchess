@@ -17,6 +17,8 @@ import {
   editAccepted,
   editedMoves,
   learnedDropped,
+  pickDropped,
+  removePick,
   settingsDropped,
   changesCards,
   hasPick,
@@ -165,7 +167,9 @@ describe('stores', () => {
   it('replaces the accepted moves at a position', async () => {
     await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
     await setAccepted(AFTER_E4, ['e7e6', 'c7c5'], 'edited', 2000);
-    expect((await readStored()).accepted).toEqual(new Map([[AFTER_E4, { key: AFTER_E4, moves: ['e7e6', 'c7c5'], source: 'edited' }]]));
+    expect((await readStored()).accepted).toEqual(
+      new Map([[AFTER_E4, { key: AFTER_E4, moves: ['e7e6', 'c7c5'], source: 'edited', ts: 2000 }]]),
+    );
     expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ ts: 2000 });
   });
 
@@ -208,6 +212,19 @@ describe('stores', () => {
       editAccepted(AFTER_E4, { kind: 'add', uci: 'e7e5' }, ['c7c5'], 1001),
     ]);
     expect((await db.repertoire.get(AFTER_E4))?.moves).toEqual(['c7c5', 'e7e6', 'e7e5']);
+  });
+
+  it('removes a pick and nothing else: the review log and the accepted moves stay (DIRECTIVES 1.16)', async () => {
+    const sicilian = await addPick({ side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] });
+    const kingsPawn = await addPick({ side: 'white', eco: 'B00', name: "King's Pawn Game", sans: ['e4'] });
+    await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
+    await appendLog({ v: 1, ts: 1000, cardKey: AFTER_E4, move: 'c7c5', grade: null, assisted: true, flags: ['introduced'], source: 'drill' });
+    const log = await db.reviewLog.toArray();
+    const accepted = await db.repertoire.toArray();
+    await removePick(sicilian);
+    expect((await readStored()).picks.map((p) => p.id)).toEqual([kingsPawn]);
+    expect(await db.reviewLog.toArray()).toEqual(log);
+    expect(await db.repertoire.toArray()).toEqual(accepted);
   });
 
   it('reads stored settings over the defaults', async () => {
@@ -329,6 +346,27 @@ describe('previewPick on the committed bundle', () => {
     const other = data.positions.get(deep.key)?.moves.find((m) => m.uci !== deep.accepted[0]);
     if (!other) throw new Error('no other move at the deep card');
     expect(learnedDropped(data, eco.graph, view, states, deep.key, [other.uci])).toEqual([]);
+  });
+
+  it('counts the learned cards removing a pick drops; adding it again brings the same cards back (DIRECTIVES 1.16)', () => {
+    const picks: Pick[] = [
+      { ...sicilian, sans: [...sicilian.sans], id: 1 },
+      { ...kingsPawn, sans: [...kingsPawn.sans], id: 2 },
+    ];
+    const view = viewOf(picks);
+    const black = sideCards(view.rep, 'black').map((c) => c.key);
+    const afterNf3 = black.find((k) => view.rep.cards.get(k)?.path.map((m) => m.uci).join(' ') === 'e2e4 c7c5 g1f3');
+    if (!afterNf3) throw new Error('no card after 1.e4 c5 2.Nf3');
+    // Learned: the Black cards after 1.e4 and after 1.e4 c5 2.Nf3, and White's first card.
+    const states = new Map([[AFTER_E4, {}], [afterNf3, {}], [START, {}]]);
+    expect(pickDropped(data, eco.graph, view, states, 1).sort()).toEqual([AFTER_E4, afterNf3].sort());
+    expect(pickDropped(data, eco.graph, view, new Map(), 1)).toEqual([]);
+    expect(pickDropped(data, eco.graph, view, states, 2)).toEqual([START]);
+    // Removed, then added again (with the next id): the same Black cards.
+    const without = viewOf([picks[1]!]);
+    expect(sideCards(without.rep, 'black')).toEqual([]);
+    const again = viewOf([picks[1]!, { ...picks[0]!, id: 3 }]);
+    expect(sideCards(again.rep, 'black').map((c) => c.key)).toEqual(black);
   });
 
   it('counts the learned cards a change of settings drops (DIRECTIVES 1.15)', () => {

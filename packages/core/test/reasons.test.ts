@@ -5,6 +5,7 @@ import {
   endedLabel,
   formatEval,
   gameDataLine,
+  gamesText,
   keyAfterMoves,
   lineEndText,
   nameLabel,
@@ -188,21 +189,41 @@ describe('gameDataLine', () => {
   );
   const afterE4 = key(['e4']);
 
-  it('names the most played move with its share, Black to move', () => {
-    expect(gameDataLine(d, afterE4, 1)).toBe('Next move at your level: 1…c5 in 28% of games (from game data)');
-    expect(gameDataLine(d, key(['e4', 'c5', 'Nf3']), 3)).toBe(
-      'Next move at your level: 2…Nc6 in 64% of games (from game data)',
+  it('names the most played move with its share and the games it rests on, Black to move', () => {
+    expect(gameDataLine(d, afterE4, 1, 50)).toBe('Next move at your level: 1…c5 in 28% of 1,000 games (from game data)');
+    expect(gameDataLine(d, key(['e4', 'c5', 'Nf3']), 3, 50)).toBe(
+      'Next move at your level: 2…Nc6 in 64% of 280 games (from game data)',
     );
   });
 
   it('numbers a White move with a dot', () => {
-    expect(gameDataLine(d, key([]), 0)).toBe('Next move at your level: 1.e4 in 68% of games (from game data)');
-    expect(gameDataLine(d, key(['e4', 'c5']), 2)).toBe('Next move at your level: 2.Nf3 in 100% of games (from game data)');
+    expect(gameDataLine(d, key([]), 0, 50)).toBe('Next move at your level: 1.e4 in 68% of 1,850 games (from game data)');
+    expect(gameDataLine(d, key(['e4', 'c5']), 2, 50)).toBe('Next move at your level: 2.Nf3 in 100% of 280 games (from game data)');
+  });
+
+  it('states no percentage from fewer than minGames games, only that there are few, with their count (DIRECTIVES 1.16 §4.4)', () => {
+    expect(gameDataLine(d, key(['e4', 'c5', 'Nf3']), 3, 281)).toBe('Next move at your level: 2…Nc6, few games (280) (from game data)');
+    // Exactly minGames is enough.
+    expect(gameDataLine(d, key(['e4', 'c5', 'Nf3']), 3, 280)).toBe(
+      'Next move at your level: 2…Nc6 in 64% of 280 games (from game data)',
+    );
+    const one = fixtureData([{ line: [], san: 'e4', games: 1 }], BAND_META);
+    expect(gameDataLine(one, key([]), 0, 50)).toBe('Next move at your level: 1.e4, few games (1) (from game data)');
   });
 
   it('has nothing to say where the data has no move', () => {
-    expect(gameDataLine(d, key(['e4', 'e5']), 2)).toBeUndefined();
-    expect(gameDataLine(d, key(['a4']), 1)).toBeUndefined();
+    expect(gameDataLine(d, key(['e4', 'e5']), 2, 50)).toBeUndefined();
+    expect(gameDataLine(d, key(['a4']), 1, 50)).toBeUndefined();
+  });
+});
+
+describe('gamesText', () => {
+  it('counts games with thousands separated by commas', () => {
+    expect(gamesText(1)).toBe('1 game');
+    expect(gamesText(0)).toBe('0 games');
+    expect(gamesText(999)).toBe('999 games');
+    expect(gamesText(1000)).toBe('1,000 games');
+    expect(gamesText(4823411)).toBe('4,823,411 games');
   });
 });
 

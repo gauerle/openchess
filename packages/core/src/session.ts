@@ -101,6 +101,37 @@ function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState
   return items.sort((a, b) => compareLines(itemLine(a), itemLine(b)));
 }
 
+/**
+ * Show items (DIRECTIVES 1.16 §4.2): a learned card (one with a state) whose accepted moves were
+ * changed by an edit after its last log entry (`edits` gives the time of each position's last
+ * edit) is shown once with its first accepted move: the line plays itself to the card, whose step
+ * is `new` (the runner logs it with flag `shown`, which keeps the schedule). Once shown, its last
+ * log entry is after the edit, so it is not shown again. They do not count toward the session
+ * size, and there are at most `sessionSize` of them: the most reached, ties in repertoire order,
+ * presented in repertoire order.
+ */
+function showItems(
+  rep: Repertoire,
+  states: ReadonlyMap<PositionKey, CardState>,
+  log: readonly LogEntry[],
+  s: SessionSettings,
+  edits: ReadonlyMap<PositionKey, number>,
+): Item[] {
+  if (edits.size === 0) return [];
+  const last = new Map<PositionKey, number>();
+  for (const e of log) last.set(e.cardKey, Math.max(last.get(e.cardKey) ?? -Infinity, e.ts));
+  return [...edits]
+    .flatMap(([key, editedAt]) => {
+      const card = rep.cards.get(key);
+      const lastTs = last.get(key);
+      return card && states.has(key) && lastTs !== undefined && editedAt > lastTs ? [card] : [];
+    })
+    .sort((a, b) => b.reach - a.reach || compareCards(a, b))
+    .slice(0, s.sessionSize)
+    .sort(compareCards)
+    .map((card) => ({ kind: 'show', side: card.side, steps: lineSteps(rep, card, (c) => (c.key === card.key ? 'new' : 'auto')) }));
+}
+
 /** Cards introduced in the local day starting at `dayStart`, each counted once. */
 function introducedOn(log: readonly LogEntry[], dayStart: number): number {
   const keys = new Set<PositionKey>();
@@ -114,7 +145,9 @@ function introducedOn(log: readonly LogEntry[], dayStart: number): number {
 
 /**
  * New cards left today: `newPerDay` less the cards introduced in the local day holding `now`
- * (entries with grade `null` and flag `introduced`, each card once), never below 0. Throws a
+ * (entries with grade `null` and flag `introduced`, each card once; a `shown` entry is not an
+ * introduction), never below 0. The new cards the next session would introduce can be fewer:
+ * count the `new` steps of its `lesson-intro` items. Throws a
  * `RangeError` for settings `buildSession` rejects.
  */
 export function newCardsLeft(log: readonly LogEntry[], s: SessionSettings, now: number): number {
@@ -187,11 +220,13 @@ function lessonItems(
 }
 
 /**
- * The session's items (DIRECTIVES §5.3): due reviews in repertoire order, then lesson
- * introductions, then lesson quizzes. Retries of failed cards and `learningItems` come after them,
- * from the caller. `states` must be `replay(log, s)`; `dayStart` is the start of the local day
- * holding `now` for `s.dayStartOffset` (DIRECTIVES 1.7 §5.2). Lesson ids are not stored: lessons
- * are matched to the log only through their cards.
+ * The session's items (DIRECTIVES §5.3): edited learned cards shown once (`show`, DIRECTIVES 1.16
+ * §4.2; see `showItems`), due reviews in repertoire order, then lesson introductions, then lesson
+ * quizzes. Retries of failed cards and `learningItems` come after them, from the caller. `states`
+ * must be `replay(log, s)`; `dayStart` is the start of the local day holding `now` for
+ * `s.dayStartOffset` (DIRECTIVES 1.7 §5.2); `edits` gives, by position, when its accepted moves
+ * were last changed by an edit (accepted entries with source `edited`). Lesson ids are not
+ * stored: lessons are matched to the log only through their cards.
  *
  * Throws a `RangeError` unless `newPerDay` is a whole number ≥ 0 and `sessionSize` one ≥ 1, when
  * `dayStartOffset` is not in [0, 1 day), or when `dayStart` is not `localDayStart(now, dayStartOffset)`.
@@ -204,13 +239,18 @@ export function buildSession(
   s: SessionSettings,
   now: number,
   dayStart: number,
+  edits: ReadonlyMap<PositionKey, number> = new Map(),
 ): Item[] {
   checkSession(s);
   const expected = localDayStart(now, s.dayStartOffset);
   if (dayStart !== expected) {
     throw new RangeError(`dayStart ${dayStart} is not the start of the local day holding ${now} (${expected})`);
   }
-  return [...reviewItems(rep, states, s, now), ...lessonItems(rep, lessons, states, log, s, now)];
+  return [
+    ...showItems(rep, states, log, s, edits),
+    ...reviewItems(rep, states, s, now),
+    ...lessonItems(rep, lessons, states, log, s, now),
+  ];
 }
 
 /**

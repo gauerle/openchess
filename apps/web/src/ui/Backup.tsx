@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent } from 'react';
 import { localDate, now } from '../clock';
 import { backupFileName, exportAll, importAll, parseBackup, type Backup as BackupData } from '../data/backup';
+import { recordExport } from '../data/last-export';
 import { count } from '../data/repertoire-store';
 import { errorMessage } from './error-message';
 
@@ -57,6 +58,8 @@ export function Backup() {
       (blob) => {
         const name = backupFileName(at);
         download(blob, name);
+        // Home shows the date of the last export (DIRECTIVES.md 1.16 §10).
+        recordExport(at);
         setExporting({ kind: 'done', text: `Saved ${name}.` });
       },
       (error: unknown) => setExporting({ kind: 'error', text: `Could not export: ${errorMessage(error)}` }),

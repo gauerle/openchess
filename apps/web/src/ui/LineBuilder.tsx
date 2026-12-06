@@ -255,6 +255,7 @@ function Builder({ view, eco, states, side, line, go }: BuilderProps) {
                   <YourMove
                     key={m.uci}
                     move={m}
+                    total={here.games}
                     ply={ply}
                     first={accepted[0] === m.uci}
                     editable={card !== undefined && !saving && !flow.pending}
@@ -265,7 +266,7 @@ function Builder({ view, eco, states, side, line, go }: BuilderProps) {
                     onRemove={() => edit({ kind: 'remove', uci: m.uci })}
                   />
                 ) : (
-                  <Reply key={m.uci} move={m} ply={ply} onPlay={() => to([...ucis, m.uci])} />
+                  <Reply key={m.uci} move={m} total={here.games} ply={ply} onPlay={() => to([...ucis, m.uci])} />
                 ),
               )}
             </ol>
@@ -283,6 +284,8 @@ function Builder({ view, eco, states, side, line, go }: BuilderProps) {
 
 interface YourMoveProps {
   move: ViewMove;
+  /** The in-band games of all moves from the position (`PositionView.games`). */
+  total: number;
   ply: number;
   /** The accepted move the repertoire follows. */
   first: boolean;
@@ -297,7 +300,7 @@ interface YourMoveProps {
 const ACTION = 'rounded border border-stone-300 px-2 py-0.5 text-sm hover:bg-stone-100 disabled:opacity-50';
 
 /** A move at your turn: play it, make it your move, also accept it, or remove it (never the last one). */
-function YourMove({ move, ply, first, editable, canRemove, onPlay, onMake, onAlso, onRemove }: YourMoveProps) {
+function YourMove({ move, total, ply, first, editable, canRemove, onPlay, onMake, onAlso, onRemove }: YourMoveProps) {
   const name = moveText(ply, move.san);
   return (
     <li className="space-y-1 py-2" data-uci={move.uci} data-mine={move.mine}>
@@ -324,19 +327,21 @@ function YourMove({ move, ply, first, editable, canRemove, onPlay, onMake, onAls
           </button>
         )}
       </div>
-      <p className="text-sm text-stone-700">{yourMoveText(move)}</p>
+      <p className="text-sm text-stone-700">{yourMoveText(move, total)}</p>
     </li>
   );
 }
 
 interface ReplyProps {
   move: ViewMove;
+  /** The in-band games of all moves from the position (`PositionView.games`). */
+  total: number;
   ply: number;
   onPlay: () => void;
 }
 
 /** An opponent reply: followed when its position is in your repertoire, else greyed and not clickable. */
-function Reply({ move, ply, onPlay }: ReplyProps) {
+function Reply({ move, total, ply, onPlay }: ReplyProps) {
   return (
     <li className={`space-y-1 py-2 ${move.inTree ? '' : 'text-stone-400'}`} data-uci={move.uci} data-in-tree={move.inTree}>
       <button
@@ -347,7 +352,7 @@ function Reply({ move, ply, onPlay }: ReplyProps) {
       >
         {moveText(ply, move.san)}
       </button>
-      <p className={`text-sm ${move.inTree ? 'text-stone-700' : ''}`}>{replyText(move)}</p>
+      <p className={`text-sm ${move.inTree ? 'text-stone-700' : ''}`}>{replyText(move, total)}</p>
     </li>
   );
 }

@@ -94,20 +94,30 @@ export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: read
   }
 }
 
+/** A count of games with its thousands separated by commas: "1 game", "1,234 games". */
+export function gamesText(n: number): string {
+  const digits = String(Math.trunc(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${digits} ${n === 1 ? 'game' : 'games'}`;
+}
+
 /**
  * The most played move from `key` (at `ply`, the start being ply 0) with its share of the in-band
- * games from the position, e.g. "Next move at your level: 1…c5 in 28% of games (from game data)".
- * `ply` must match the key's side to move (even for White, odd for Black): the side picks "." or
- * "…" and `ply` the move number. `undefined` when the position is not in the data or has no moves.
+ * games from the position and their count, e.g. "Next move at your level: 1…c5 in 28% of 1,000
+ * games (from game data)". From fewer than `minGames` games no share is stated, only that there
+ * are few, with their count: "Next move at your level: 2…Nc6, few games (12) (from game data)"
+ * (principle 5, DIRECTIVES 1.16 §4.4). `ply` must match the key's side to move (even for White,
+ * odd for Black): the side picks "." or "…" and `ply` the move number. `undefined` when the
+ * position is not in the data or has no moves.
  */
-export function gameDataLine(data: OpeningData, key: PositionKey, ply: number): string | undefined {
+export function gameDataLine(data: OpeningData, key: PositionKey, ply: number, minGames: number): string | undefined {
   const position = data.positions.get(key);
   const top = position?.moves[0];
   if (!position || !top) return undefined;
   const total = position.moves.reduce((sum, m) => sum + m.games, 0);
   const number = Math.floor(ply / 2) + 1;
   const move = sideToMove(key) === 'white' ? `${number}.${top.san}` : `${number}…${top.san}`;
-  return `Next move at your level: ${move} in ${percent(total > 0 ? top.games / total : 0)} of games ${FROM_GAME_DATA}`;
+  const share = total >= minGames ? ` in ${percent(top.games / total)} of ${gamesText(total)}` : `, few games (${total})`;
+  return `Next move at your level: ${move}${share} ${FROM_GAME_DATA}`;
 }
 
 /**
