@@ -7,9 +7,12 @@ const FROM_GAME_DATA = '(from game data)';
 
 /**
  * How often a position is reached, as "about 1 in N games": N = round(1 / reach) below 20, else
- * 1 / reach to two significant digits. Reach 1 is "every game".
+ * 1 / reach to two significant digits. Reach 1 is "every game"; a reach that rounds to 1 in 1 is
+ * "almost every game". Returns a phrase, not a sentence: callers show it inside a sentence ending
+ * "(from game data)". Throws a `RangeError` when `reach` is not above 0 (zero, negative or NaN).
  */
 export function aboutOneIn(reach: number): string {
+  if (!(reach > 0)) throw new RangeError(`reach must be above 0, got ${reach}`);
   if (reach >= 1) return 'every game';
   const inverse = 1 / reach;
   const n = inverse < 20 ? Math.round(inverse) : Number(inverse.toPrecision(2));
@@ -64,7 +67,7 @@ function percent(share: number): string {
  * labelled "(from game data)". `pick` names the pick `reason.pickId` among `picks`; `edited` is
  * the user's own choice.
  */
-export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: readonly Pick[] = []): string {
+export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: readonly Pick[]): string {
   switch (r.rule) {
     case 'pick': {
       const pick = picks.find((p) => p.id === r.pickId);
@@ -86,7 +89,8 @@ export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: read
 /**
  * The most played move from `key` (at `ply`, the start being ply 0) with its share of the in-band
  * games from the position, e.g. "Next move at your level: 1…c5 in 28% of games (from game data)".
- * `undefined` when the position is not in the data or has no moves.
+ * `ply` must match the key's side to move (even for White, odd for Black): the side picks "." or
+ * "…" and `ply` the move number. `undefined` when the position is not in the data or has no moves.
  */
 export function gameDataLine(data: OpeningData, key: PositionKey, ply: number): string | undefined {
   const position = data.positions.get(key);

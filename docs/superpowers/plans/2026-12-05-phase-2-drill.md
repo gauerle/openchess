@@ -41,6 +41,7 @@
 - **A new lesson** is shown move by move (assisted, logged with grade `null` and flag `introduced`), then quizzed unassisted after all of the session's lessons have been shown; that quiz is each card's first graded review.
 - **Session order:** due reviews (in repertoire order), lesson introductions, lesson quizzes, then retries of cards failed this session (not recorded), then learning-step cards that have fallen due.
 - **No fuzz** in FSRS, so intervals are reproducible.
+- **Reason wording beyond the plan** (Task 6): "almost every game" when the reach rounds to 1 in 1; "No games with this move at {band}[, engine X] (from game data)" for an introduced move not in the bundle; "under 1%" for a share above 0 that rounds to 0%; evaluations rounded half away from zero, with "0.0" unsigned.
 
 ## Review Focus
 
@@ -327,10 +328,11 @@ Later (not Phase 2): the pipeline writes the fitted model to the bundle's `meta`
 
 **Interfaces — Produces:**
 ```ts
-export function aboutOneIn(reach: number): string;           // N = round(1/reach) below 20, else 2 significant digits
+export function aboutOneIn(reach: number): string;           // N = round(1/reach) below 20, else 2 significant digits; a phrase, shown inside a sentence ending "(from game data)"; RangeError when !(reach > 0)
 export function formatEval(e: Evaluation): string;           // White's view, one decimal
 export function bandLabel(meta: OpeningData['meta']): string; // "rapid, 800–999"
-export function reasonText(r: MoveReason, meta: OpeningData['meta']): string;
+export function reasonText(r: MoveReason, meta: OpeningData['meta'], picks: readonly Pick[]): string; // picks: to name reason.pickId
+export function nameLabel(name: string): string;              // '' → "Starting position", else the name
 export function gameDataLine(data: OpeningData, key: PositionKey, ply: number): string | undefined;
 ```
 - [ ] **Step 1: Failing tests**
@@ -343,11 +345,11 @@ expect(formatEval({ cp: 23, depth: 1 })).toBe('+0.2');
 expect(formatEval({ cp: -150, depth: 1 })).toBe('−1.5');
 expect(formatEval({ mate: 3, depth: 1 })).toBe('#3');
 expect(formatEval({ mate: -2, depth: 1 })).toBe('#-2');
-expect(reasonText({ uci: 'c7c5', san: 'c5', games: 500, share: 0.28, evaluation: { cp: 30, depth: 30 }, rule: 'practical' }, meta))
+expect(reasonText({ uci: 'c7c5', san: 'c5', games: 500, share: 0.28, evaluation: { cp: 30, depth: 30 }, rule: 'practical' }, meta, picks))
   .toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
 expect(gameDataLine(d, afterE4, 1)).toBe('Next move at your level: 1…c5 in 28% of games (from game data)');
 ```
-`reasonText` for `popular-no-eval` drops the engine part; for `pick` → "From the line you picked: {name}" (the pick is `reason.pickId`); for `edited` → "Your choice"; for `introduced` → the same text as `practical` (or `popular-no-eval` when there is no evaluation), from the bundle numbers in the reason. A card or lesson whose name is `''` (the start position) shows the fixed label "Starting position".
+`reasonText` for `popular-no-eval` drops the engine part; for `pick` → "From the line you picked: {name}" (the pick is `reason.pickId`, looked up in `picks`; not found → "From the line you picked"); for `edited` → "Your choice"; for `introduced` → the same text as `practical` (or `popular-no-eval` when there is no evaluation), from the bundle numbers in the reason. A card or lesson whose name is `''` (the start position) shows the fixed label "Starting position": `nameLabel`, used by every screen that shows a card or lesson name.
 - [ ] **Steps 2–4:** run → FAIL; implement; run → PASS.
 - [ ] **Step 5: Commit** `feat(core): reasons and data lines labelled "from game data"`
 
@@ -490,7 +492,7 @@ export async function addPick(p: Omit<Pick, 'id'>): Promise<number>;
 export async function setAccepted(key: PositionKey, moves: string[], source: 'introduced' | 'edited', ts: number): Promise<void>;
 export function useRepertoire(): { data: OpeningData; rep: Repertoire; lessons: Lesson[]; picks: Pick[] } | undefined; // rebuilt when picks, repertoire or settings change (Dexie liveQuery)
 ```
-Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" (the candidate's cards = card keys in the preview that are not in the current repertoire, not counted by `pickId`) and any conflict of the candidate pick (`Conflict`: "You already play {san} here ({pick name})" with `kept.pickId`, or with the learned move when `kept` is `'accepted'`; `{san}` is the card's `reason.san`); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with name (`''` shows "Starting position"), accepted SAN, `aboutOneIn(reach)` and `reasonText`.
+Openings: side toggle; preview builds the repertoire with the candidate pick added and shows "{cards} cards in {lessons} lessons" (the candidate's cards = card keys in the preview that are not in the current repertoire, not counted by `pickId`) and any conflict of the candidate pick (`Conflict`: "You already play {san} here ({pick name})" with `kept.pickId`, or with the learned move when `kept` is `'accepted'`; `{san}` is the card's `reason.san`); "Add to my repertoire" → `addPick`, go to `#/repertoire`. Repertoire: per side, cards in repertoire order with `nameLabel(card.name)`, accepted SAN, `aboutOneIn(reach)` and `reasonText(card.reason, data.meta, picks)`.
 
 - [ ] **Step 1:** Build; in the Browser pane add "Sicilian Defense" as Black → the card count Task 5A recorded at the defaults (49 cards in 25 lessons on the rebuilt bundle, evaluation fix e71c155; record the number shown), each row with a reason ending "(from game data)"; reload: the pick is still there.
 - [ ] **Step 2: Commit** `feat(web): pick openings and see the repertoire`
@@ -501,7 +503,7 @@ Openings: side toggle; preview builds the repertoire with the candidate pick add
 
 **Interfaces — Consumes:** `buildSession`, `learningItems`, `startItem`, `playMove`, `answerSlip`, `replay`, `applyEntry`, `setAccepted`. **Produces:** `now(): number` and `localDayStart(now: number): number` in `clock.ts` (the only place the web app reads the time).
 
-Drill: on a move that is not accepted, computes `orderResult` (soundness from the bundle evaluations here; Task 13 adds cloud and Stockfish) and passes it to `playMove`; an `order` effect shows one line per reply: "After {san} ({share}% at your level) you are back in your line" or "… the game leaves your line", plus the engine evaluation of both orders, all ending "(from game data)". Builds the session on entry; runs items through the runner; writes every `log` effect to `reviewLog` and every introduction's accepted moves with `setAccepted(key, accepted, 'introduced')`; board input through chessground (legal moves from chessops); `reveal` shows the accepted move (soft-fail wording comes in Task 13: here "Your move here is X"); reason panel for `new` steps (`aboutOneIn`, lesson name, `reasonText`); progress "N left". When a lesson ends where its line stops, the drill says why ("Line ends: advantage …" with the `practicalEstimate` numbers: "about {expected}% at your level", and "{points} of {games} games" when there are games, or "No reply above your goal") and names the next lesson in order. At the end: `learningItems` for cards due now; then Summary (reviewed, learned, failed, and "Next card due in N min" from the states). Home: due count and new cards left today.
+Drill: on a move that is not accepted, computes `orderResult` (soundness from the bundle evaluations here; Task 13 adds cloud and Stockfish) and passes it to `playMove`; an `order` effect shows one line per reply: "After {san} ({share}% at your level) you are back in your line" or "… the game leaves your line", plus the engine evaluation of both orders, all ending "(from game data)". Builds the session on entry; runs items through the runner; writes every `log` effect to `reviewLog` and every introduction's accepted moves with `setAccepted(key, accepted, 'introduced')`; board input through chessground (legal moves from chessops); `reveal` shows the accepted move (soft-fail wording comes in Task 13: here "Your move here is X"); reason panel for `new` steps (`aboutOneIn`, `nameLabel(lesson.name)`, `reasonText(card.reason, data.meta, picks)`); progress "N left". When a lesson ends where its line stops, the drill says why ("Line ends: advantage …" with the `practicalEstimate` numbers: "about {expected}% at your level", and "{points} of {games} games" when there are games, or "No reply above your goal") and names the next lesson in order. At the end: `learningItems` for cards due now; then Summary (reviewed, learned, failed, and "Next card due in N min" from the states). Home: due count and new cards left today.
 
 The founder runs `pnpm --filter @opening-trainer/web exec playwright install chromium` once (a browser download; I won't run it).
 

@@ -28,6 +28,7 @@ describe('aboutOneIn', () => {
 
   it('rounds 1 / reach below 20', () => {
     expect(aboutOneIn(0.25)).toBe('about 1 in 4 games');
+    expect(aboutOneIn(0.15)).toBe('about 1 in 7 games');
     expect(aboutOneIn(0.06)).toBe('about 1 in 17 games');
   });
 
@@ -39,6 +40,12 @@ describe('aboutOneIn', () => {
 
   it('does not say 1 in 1 for a reach just below 1', () => {
     expect(aboutOneIn(0.8)).toBe('almost every game');
+  });
+
+  it('rejects a reach that is not above 0', () => {
+    expect(() => aboutOneIn(0)).toThrow(RangeError);
+    expect(() => aboutOneIn(-0.1)).toThrow(RangeError);
+    expect(() => aboutOneIn(Number.NaN)).toThrow(RangeError);
   });
 });
 
@@ -103,34 +110,34 @@ describe('reasonText', () => {
   ];
 
   it('practical: share at the band and the engine score, from game data', () => {
-    expect(reasonText(c5, meta)).toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
+    expect(reasonText(c5, meta, picks)).toBe('Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)');
   });
 
   it('popular-no-eval: share only', () => {
     const { evaluation: _, ...noEval } = c5;
-    expect(reasonText({ ...noEval, rule: 'popular-no-eval' }, meta)).toBe(
+    expect(reasonText({ ...noEval, rule: 'popular-no-eval' }, meta, picks)).toBe(
       'Played in 28% of games at rapid, 800–999 (from game data)',
     );
   });
 
   it('introduced: the same numbers as practical, without the engine part when there is no evaluation', () => {
-    expect(reasonText({ ...c5, rule: 'introduced' }, meta)).toBe(
+    expect(reasonText({ ...c5, rule: 'introduced' }, meta, picks)).toBe(
       'Played in 28% of games at rapid, 800–999, engine +0.3 (from game data)',
     );
     const { evaluation: _, ...noEval } = c5;
-    expect(reasonText({ ...noEval, rule: 'introduced' }, meta)).toBe(
+    expect(reasonText({ ...noEval, rule: 'introduced' }, meta, picks)).toBe(
       'Played in 28% of games at rapid, 800–999 (from game data)',
     );
   });
 
   it('a move with no games in the band says so', () => {
-    expect(reasonText({ ...c5, games: 0, share: 0, rule: 'introduced' }, meta)).toBe(
+    expect(reasonText({ ...c5, games: 0, share: 0, rule: 'introduced' }, meta, picks)).toBe(
       'No games with this move at rapid, 800–999, engine +0.3 (from game data)',
     );
   });
 
   it('a share that rounds to 0% reads as under 1%', () => {
-    expect(reasonText({ ...c5, games: 3, share: 0.004 }, meta)).toBe(
+    expect(reasonText({ ...c5, games: 3, share: 0.004 }, meta, picks)).toBe(
       'Played in under 1% of games at rapid, 800–999, engine +0.3 (from game data)',
     );
   });
@@ -141,19 +148,20 @@ describe('reasonText', () => {
 
   it('pick: without the pick at hand, no name', () => {
     expect(reasonText({ ...c5, rule: 'pick', pickId: 9 }, meta, picks)).toBe('From the line you picked');
-    expect(reasonText({ ...c5, rule: 'pick', pickId: 1 }, meta)).toBe('From the line you picked');
+    expect(reasonText({ ...c5, rule: 'pick', pickId: 1 }, meta, [])).toBe('From the line you picked');
   });
 
   it('edited: your choice', () => {
-    expect(reasonText({ ...c5, rule: 'edited' }, meta)).toBe('Your choice');
+    expect(reasonText({ ...c5, rule: 'edited' }, meta, picks)).toBe('Your choice');
   });
 });
 
 describe('gameDataLine', () => {
-  // Replies to 1.e4 sum to 1,000 games: c5 280, e5 270, e6 250, c6 200.
+  // 1.e4 has 1,250 games, so the position after it counts 1,250 games while its replies sum to
+  // 1,000: c5 280, e5 270, e6 250, c6 200. Shares are over the replies' sum.
   const d = fixtureData(
     [
-      { line: [], san: 'e4', games: 1000 },
+      { line: [], san: 'e4', games: 1250 },
       { line: [], san: 'd4', games: 600 },
       { line: ['e4'], san: 'c5', games: 280 },
       { line: ['e4'], san: 'e5', games: 270 },
@@ -175,7 +183,7 @@ describe('gameDataLine', () => {
   });
 
   it('numbers a White move with a dot', () => {
-    expect(gameDataLine(d, key([]), 0)).toBe('Next move at your level: 1.e4 in 63% of games (from game data)');
+    expect(gameDataLine(d, key([]), 0)).toBe('Next move at your level: 1.e4 in 68% of games (from game data)');
     expect(gameDataLine(d, key(['e4', 'c5']), 2)).toBe('Next move at your level: 2.Nf3 in 100% of games (from game data)');
   });
 
