@@ -1,6 +1,7 @@
 import {
   buildRepertoire,
   compareCards,
+  droppedCards,
   ecoNameAt,
   nameLabel,
   splitLessons,
@@ -49,6 +50,53 @@ export async function setAccepted(
   });
 }
 
+/** A change to the accepted moves at one of your positions, from the line builder. */
+export type AcceptedChange =
+  /** "Make this my move": the followed move; alone when it was not accepted, else first of the others. */
+  | { kind: 'make'; uci: string }
+  /** "Also accept": appended once. */
+  | { kind: 'add'; uci: string }
+  /** "Remove": never the last accepted move. */
+  | { kind: 'remove'; uci: string };
+
+/** The accepted moves after `change`; throws a `RangeError` when it would leave none. */
+export function editedMoves(moves: readonly string[], change: AcceptedChange): string[] {
+  let next: string[];
+  switch (change.kind) {
+    case 'make':
+      next = moves.includes(change.uci) ? [change.uci, ...moves.filter((m) => m !== change.uci)] : [change.uci];
+      break;
+    case 'add':
+      next = moves.includes(change.uci) ? [...moves] : [...moves, change.uci];
+      break;
+    case 'remove':
+      next = moves.filter((m) => m !== change.uci);
+      break;
+  }
+  if (next.length === 0) throw new RangeError('a card needs at least one accepted move');
+  return next;
+}
+
+/**
+ * Applies `change` to the stored accepted moves at `key` (or to `fallback`, the card's moves, when
+ * none are stored) and stores the result as your choice (source `edited`), reading and writing in
+ * one transaction so quick edits never lose each other. Returns the stored moves; rejects with a
+ * `RangeError`, storing nothing, when the change would leave no move.
+ */
+export async function editAccepted(
+  key: PositionKey,
+  change: AcceptedChange,
+  fallback: readonly string[],
+  ts: number,
+): Promise<string[]> {
+  return db.transaction('rw', db.repertoire, async () => {
+    const stored = await db.repertoire.get(key);
+    const moves = editedMoves(stored?.moves ?? fallback, change);
+    await db.repertoire.put({ key, moves, source: 'edited', ts });
+    return moves;
+  });
+}
+
 /** What the repertoire is built from: picks, accepted moves and settings, as stored. */
 export interface Stored {
   picks: Pick[];
@@ -76,6 +124,24 @@ export function buildView(
 ): { rep: Repertoire; lessons: Lesson[] } {
   const rep = buildRepertoire(data, eco, stored.picks, stored.accepted, repertoireSettings(stored.settings));
   return { rep, lessons: splitLessons(rep, ecoNameAt(eco), stored.settings.lessonLength) };
+}
+
+/**
+ * The learned cards (those with a state in `states`, e.g. from `replay` of the log) that would leave
+ * the repertoire if the accepted moves at `key` became `moves` (core `droppedCards`).
+ */
+export function learnedDropped(
+  data: OpeningData,
+  eco: EcoGraph,
+  view: Stored & { rep: Repertoire },
+  states: ReadonlyMap<PositionKey, unknown>,
+  key: PositionKey,
+  moves: string[],
+): PositionKey[] {
+  const accepted = new Map(view.accepted);
+  accepted.set(key, { key, moves, source: 'edited' });
+  const after = buildRepertoire(data, eco, view.picks, accepted, repertoireSettings(view.settings));
+  return droppedCards(view.rep, after).filter((k) => states.has(k));
 }
 
 export interface RepertoireView extends Stored {

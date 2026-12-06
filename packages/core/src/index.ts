@@ -48,6 +48,7 @@ export { DEFAULT_LESSON_LENGTH, MAX_LESSON_LENGTH, splitLessons, type Lesson } f
 export {
   aboutOneIn,
   bandLabel,
+  endedLabel,
   formatEval,
   gameDataLine,
   lineEndText,
@@ -56,7 +57,7 @@ export {
   reasonText,
   type LineEnd,
 } from './reasons';
-export { lineEnd, nextOpenBranch, positionView, type PositionView, type ViewMove } from './builder';
+export { droppedCards, lineEnd, nextOpenBranch, positionView, type PositionView, type ViewMove } from './builder';
 export {
   appendEntry,
   applyEntry,

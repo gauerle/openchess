@@ -35,6 +35,14 @@ export function formatEval(e: Evaluation): string {
 }
 
 /**
+ * The source label of a finished position's evaluation, scored by the rules (`terminalEvaluation`):
+ * "(checkmate)" or "(stalemate)" (DIRECTIVES.md 1.11 §5.1).
+ */
+export function endedLabel(e: Evaluation): '(checkmate)' | '(stalemate)' {
+  return e.mate !== undefined ? '(checkmate)' : '(stalemate)';
+}
+
+/**
  * The bundle's rating band and time control, e.g. "rapid, 800–999". `meta.rating_band` is written
  * by the pipeline as "low-high" for the range [low, high), so it reads as low–(high − 1). A band in
  * another form is shown as stored; a missing part is left out; with neither, "your level".

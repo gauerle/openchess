@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildEcoGraph,
   buildRepertoire,
+  droppedCards,
   keyAfterMoves,
   lineEnd,
   nextOpenBranch,
@@ -175,7 +176,7 @@ describe('where the line stops in positionView', () => {
     expect(positionView(replies, narrow, 'white', key(['e4'])).stop).toBe('goal');
   });
 
-  it("is 'goal' where no reply is followed, even when a reply's position is in the tree by another order", () => {
+  it("is not 'goal' where a reply's position is in the tree by another order, even if no reply is followed", () => {
     // 1.e4 c5 2.Nf3 has 30 games of replies (fewer than minGames), so none is followed from it;
     // its reply 2…d6 reaches the position of 1.e4 d6 2.Nf3 c5, which is in the tree.
     const data = fixtureData([
@@ -190,11 +191,26 @@ describe('where the line stops in positionView', () => {
       { line: ['e4', 'd6', 'Nf3'], san: 'c5', games: 300 },
       { line: ['e4', 'd6', 'Nf3', 'c5'], san: 'd4', games: 300 },
     ]);
-    const rep = buildRepertoire(data, noBook, [kingsPawn], none, settings(100));
+    const s = settings(100);
+    const rep = buildRepertoire(data, noBook, [kingsPawn], none, s);
     const view = positionView(data, rep, 'white', key(['e4', 'c5', 'Nf3']));
     expect(view.moves.map((m) => [m.san, m.inTree, m.reach])).toEqual([['d6', true, 0.3]]);
-    expect(view.stop).toBe('goal');
-    expect(positionView(data, rep, 'white', key(['e4', 'd6', 'Nf3'])).stop).toBeUndefined();
+    expect(view.stop).toBeUndefined();
+    expect(lineEnd(data, rep, 'white', key(['e4', 'c5', 'Nf3']), s)).toBeUndefined();
+  });
+
+  it("is 'goal' after an accepted move the bundle does not have", () => {
+    // 1.Nf3 is your move at the start; the bundle has no games with it, so no reply follows.
+    const accepted = new Map<PositionKey, AcceptedEntry>([[start, { key: start, moves: ['g1f3'], source: 'edited' }]]);
+    const s = settings(5);
+    const rep = buildRepertoire(replies, noBook, [kingsPawn], accepted, s);
+    expect(rep.sides.white.reach.get(key(['Nf3']))).toBe(1);
+    const view = positionView(replies, rep, 'white', key(['Nf3']));
+    expect(view).toMatchObject({ turn: 'theirs', moves: [], stop: 'goal' });
+    expect(lineEnd(replies, rep, 'white', key(['Nf3']), s)).toEqual({ stop: 'goal' });
+    // At depth 1 the depth stop is the reason instead.
+    const shallow = buildRepertoire(replies, noBook, [kingsPawn], accepted, settings(5, { depth: 1 }));
+    expect(positionView(replies, shallow, 'white', key(['Nf3'])).stop).toBe('depth');
   });
 
   it('is not set at your turn, nor at a position outside the tree', () => {
@@ -303,5 +319,22 @@ describe('nextOpenBranch', () => {
   it('is undefined when every position of yours has been walked', () => {
     const walked = new Set([start, ...keysOf(e5Line), ...keysOf(c5Line)]);
     expect(nextOpenBranch(data, rep, 'white', [], walked)).toBeUndefined();
+  });
+});
+
+describe('droppedCards', () => {
+  it('gives the cards of the first repertoire that the second no longer has', () => {
+    const before = buildRepertoire(replies, noBook, [kingsPawn], none, settings(5));
+    // 1.d4 instead of 1.e4: the bundle has no replies after 1.d4, so both cards after 1.e4 drop.
+    const d4 = new Map<PositionKey, AcceptedEntry>([[start, { key: start, moves: ['d2d4'], source: 'edited' }]]);
+    const after = buildRepertoire(replies, noBook, [kingsPawn], d4, settings(5));
+    expect(droppedCards(before, after)).toEqual([key(['e4', 'c5']), key(['e4', 'e5'])]);
+    expect(droppedCards(after, before)).toEqual([]);
+  });
+
+  it('is empty when the followed move stays', () => {
+    const before = buildRepertoire(replies, noBook, [kingsPawn], none, settings(5));
+    const also = new Map<PositionKey, AcceptedEntry>([[start, { key: start, moves: ['e2e4', 'd2d4'], source: 'edited' }]]);
+    expect(droppedCards(before, buildRepertoire(replies, noBook, [kingsPawn], also, settings(5)))).toEqual([]);
   });
 });

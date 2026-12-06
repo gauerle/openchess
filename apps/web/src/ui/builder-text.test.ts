@@ -1,4 +1,4 @@
-import type { PositionKey, ViewMove } from '@opening-trainer/core';
+import { keyAfterMoves, terminalEvaluation, winPercent, type PositionKey, type ViewMove } from '@opening-trainer/core';
 import { describe, expect, it } from 'vitest';
 import { noMovesText, replyText, yourMoveText } from './builder-text';
 
@@ -30,6 +30,20 @@ describe('line builder text', () => {
   it('leaves the evaluation out when there is none, and says when a move has no games', () => {
     expect(yourMoveText(move({}))).toBe('40% of games: White 50%, draws 10%, Black 40% (from game data)');
     expect(yourMoveText(move({ games: 0, share: 0, white: 0, draws: 0, black: 0 }))).toBe('No games with this move (from game data)');
+  });
+
+  it('names a move that ends the game by the rules, not as an engine score or "from game data"', () => {
+    const mated = keyAfterMoves(['e4', 'e5', 'Qh5', 'Nc6', 'Bc4', 'Nf6', 'Qxf7#']);
+    if (!mated.ok) throw new Error('the line does not replay');
+    const mate = terminalEvaluation(mated.value)!;
+    expect(yourMoveText(move({ san: 'Qxf7#', to: mated.value, evaluation: mate, win: winPercent(mate, 'white') }))).toBe(
+      '40% of games: White 50%, draws 10%, Black 40% (from game data); ends the game, 100% for you (checkmate)',
+    );
+    const stalemate = '7k/5Q2/6K1/8/8/8/8/8 b - -' as PositionKey;
+    const draw = terminalEvaluation(stalemate)!;
+    expect(yourMoveText(move({ games: 0, share: 0, white: 0, draws: 0, black: 0, to: stalemate, evaluation: draw, win: 50 }))).toBe(
+      'No games with this move (from game data); ends the game, 50% for you (stalemate)',
+    );
   });
 
   it('states a reply with its share, and its reach when it is in your repertoire', () => {

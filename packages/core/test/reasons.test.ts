@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   aboutOneIn,
   bandLabel,
+  endedLabel,
   formatEval,
   gameDataLine,
   keyAfterMoves,
@@ -226,5 +227,13 @@ describe('lineEndText', () => {
     expect(lineEndText({ stop: 'checkmate' })).toBe('Line ends: checkmate');
     expect(lineEndText({ stop: 'depth', depth: 12 })).toBe('Line ends: repertoire depth, 12 of your moves');
     expect(lineEndText({ stop: 'goal' })).toBe('Line ends: no reply above your goal (from game data)');
+  });
+});
+
+describe('endedLabel', () => {
+  it('names a finished position by the rules', () => {
+    expect(endedLabel({ mate: 1, depth: 0 })).toBe('(checkmate)');
+    expect(endedLabel({ mate: -1, depth: 0 })).toBe('(checkmate)');
+    expect(endedLabel({ cp: 0, depth: 0 })).toBe('(stalemate)');
   });
 });

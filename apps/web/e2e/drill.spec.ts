@@ -7,6 +7,8 @@ import { parseFen } from 'chessops/fen';
 import { makeSquare } from 'chessops/util';
 import initSqlJs from 'sql.js';
 
+const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -' as PositionKey;
+
 /** The position keys of the bundle the app loads. */
 async function bundleKeys(): Promise<Set<string>> {
   const bytes = gunzipSync(readFileSync(new URL('../../../data/bundles/2025-09-800-rapid.sqlite.gz', import.meta.url)));
@@ -194,6 +196,30 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   await expect(page.getByTestId('reviewed')).toHaveText(String(learned));
   await expect(page.getByTestId('failed')).toHaveText('1');
 
+  // A change that drops learned cards asks first (DIRECTIVES.md 1.14): at your first move, 1…e5
+  // instead of 1…c5 would drop the Sicilian cards learned above. Cancel keeps 1…c5; "Change it"
+  // changes it; going back to 1…c5 drops only cards not learned, so it goes through at once, and
+  // the learned cards return with their history.
+  const afterE4 = playFromKey(START, 'e2e4')!.to;
+  await page.getByRole('link', { name: 'Repertoire' }).click();
+  await page.locator(`li[data-key="${afterE4}"]`).getByRole('link', { name: 'Build from here' }).click();
+  const here = page.getByTestId('builder-position');
+  await expect(here).toHaveAttribute('data-key', afterE4);
+  const warning = page.getByTestId('drop-warning');
+  await here.getByRole('button', { name: 'Make 1…e5 my move' }).click();
+  await expect(warning).toContainText(/^This removes \d+ learned cards from your repertoire\. Their history is kept if you switch back\./);
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(here.locator('[data-uci="c7c5"]')).toHaveAttribute('data-mine', 'true');
+  await expect(here.locator('[data-uci="e7e5"]')).toHaveAttribute('data-mine', 'false');
+  await here.getByRole('button', { name: 'Make 1…e5 my move' }).click();
+  await warning.getByRole('button', { name: 'Change it' }).click();
+  await expect(here.locator('[data-uci="e7e5"]')).toHaveAttribute('data-mine', 'true');
+  await expect(here.locator('[data-uci="c7c5"]')).toHaveAttribute('data-mine', 'false');
+  await here.getByRole('button', { name: 'Make 1…c5 my move' }).click();
+  await expect(here.locator('[data-uci="c7c5"]')).toHaveAttribute('data-mine', 'true');
+  await expect(warning).toHaveCount(0);
+
   // Review Focus 5: change the move of the card missed above in the line builder. The card keeps
   // its key, so its history: it comes back as a review, not a lesson, and only the new move is
   // accepted. The cards below its old move leave the repertoire.
@@ -211,13 +237,17 @@ test('pick an opening, learn its first lessons, review them ten minutes later', 
   const chosen = await other.getAttribute('data-uci');
   if (!chosen) throw new Error('no other move in the builder');
   const row = position.locator(`[data-uci="${chosen}"]`);
-  await row.getByRole('button', { name: 'Make this my move' }).click();
+  const chosenSan = playFromKey(card as PositionKey, chosen)?.san ?? '';
+  const make = row.getByRole('button', { name: new RegExp(`^Make \\d+…${chosenSan.replace(/[+#]/g, '\\$&')} my move$`) });
+  // The cards learned after the old move are all reached by another move order here, so none
+  // leaves the repertoire and the change goes through without a question.
+  await make.click();
   await expect(row.getByText('Your move', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('drop-warning')).toHaveCount(0);
   await expect(old).toHaveAttribute('data-mine', 'false');
   await expect(position.getByText('Your choice')).toBeVisible();
   // Following the new move: White's replies after it, each followed or greyed.
-  const chosenSan = playFromKey(card as PositionKey, chosen)?.san ?? '';
-  await row.getByRole('button', { name: new RegExp(`…${chosenSan.replace(/[+#]/g, '\\$&')}$`) }).click();
+  await row.getByRole('button', { name: new RegExp(`^\\d+…${chosenSan.replace(/[+#]/g, '\\$&')}$`) }).click();
   await expect(page).toHaveURL(new RegExp(`,${chosen}$`));
   await expect(position).toHaveAttribute('data-turn', 'theirs');
 

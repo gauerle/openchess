@@ -41,8 +41,8 @@ export interface PositionView {
   win?: number;
   /**
    * Why no move continues from here, at the opponent's turn in your tree: the stop of the card
-   * whose move led here, else `'goal'` when no reply is followed from here (none enters a card of
-   * yours in the tree). A reply can still be `inTree` when its position is reached by another order.
+   * whose move led here, else `'goal'` when no reply is in the tree (`inTree`; a reply whose
+   * position is reached by another order counts, so the line goes on there).
    */
   stop?: 'advantage' | 'depth' | 'goal';
 }
@@ -59,15 +59,6 @@ function enteringCards(rep: Repertoire, side: Side, key: PositionKey): Card[] {
     const card = rep.cards.get(p.from);
     return card && card.side === side && card.accepted[0] === p.uci ? [card] : [];
   });
-}
-
-/** A reply from `key` is followed in the tree: it enters a card of yours (a parent move from `key`). */
-function followsFrom(rep: Repertoire, side: Side, key: PositionKey): boolean {
-  const parents = rep.sides[side].parents;
-  for (const card of rep.cards.values()) {
-    if (card.side === side && parents.get(card.key)?.some((p) => p.from === key)) return true;
-  }
-  return false;
 }
 
 /**
@@ -122,7 +113,7 @@ export function positionView(data: OpeningData, rep: Repertoire, side: Side, key
   if (turn === 'theirs' && tree.reach.has(key)) {
     const stop = enteringCards(rep, side, key).find((c) => c.stop)?.stop;
     if (stop) view.stop = stop;
-    else if (!followsFrom(rep, side, key)) view.stop = 'goal';
+    else if (!moves.some((m) => m.inTree)) view.stop = 'goal';
   }
   return view;
 }
@@ -201,4 +192,12 @@ export function nextOpenBranch(
     .filter((c) => c.side === side && !walked.has(c.key))
     .sort((a, b) => b.reach - a.reach || compareCards(a, b));
   return open[0]?.path.map(({ uci, san }) => ({ uci, san }));
+}
+
+/**
+ * The cards of `before` that `after` no longer has (`before`'s order), e.g. after a change to the
+ * followed move at one of your positions. Their review history is kept: they return with the line.
+ */
+export function droppedCards(before: Repertoire, after: Repertoire): PositionKey[] {
+  return [...before.cards.keys()].filter((key) => !after.cards.has(key));
 }

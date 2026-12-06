@@ -14,6 +14,9 @@ import {
   cardsInLessons,
   conflictText,
   defaultSide,
+  editAccepted,
+  editedMoves,
+  learnedDropped,
   hasPick,
   movesText,
   previewPick,
@@ -179,6 +182,32 @@ describe('stores', () => {
     expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ moves: ['c7c5'] });
   });
 
+  it('edits from the card\'s moves when nothing is stored, as your choice', async () => {
+    expect(await editAccepted(AFTER_E4, { kind: 'make', uci: 'e7e5' }, ['c7c5'], 1000)).toEqual(['e7e5']);
+    expect(await db.repertoire.get(AFTER_E4)).toEqual({ key: AFTER_E4, moves: ['e7e5'], source: 'edited', ts: 1000 });
+  });
+
+  it('applies each change to the stored moves: make first, also accept, remove', async () => {
+    await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
+    await editAccepted(AFTER_E4, { kind: 'add', uci: 'e7e6' }, ['c7c5'], 2000);
+    expect(await db.repertoire.get(AFTER_E4)).toEqual({ key: AFTER_E4, moves: ['c7c5', 'e7e6'], source: 'edited', ts: 2000 });
+    await editAccepted(AFTER_E4, { kind: 'make', uci: 'e7e6' }, ['c7c5'], 3000);
+    expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ moves: ['e7e6', 'c7c5'] });
+    await editAccepted(AFTER_E4, { kind: 'remove', uci: 'e7e6' }, ['c7c5'], 4000);
+    expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ moves: ['c7c5'], ts: 4000 });
+    // Never the last move: the edit is refused and the stored move stays.
+    await expect(editAccepted(AFTER_E4, { kind: 'remove', uci: 'c7c5' }, ['c7c5'], 5000)).rejects.toThrow(RangeError);
+    expect(await db.repertoire.get(AFTER_E4)).toMatchObject({ moves: ['c7c5'], ts: 4000 });
+  });
+
+  it('keeps both of two quick edits', async () => {
+    await Promise.all([
+      editAccepted(AFTER_E4, { kind: 'add', uci: 'e7e6' }, ['c7c5'], 1000),
+      editAccepted(AFTER_E4, { kind: 'add', uci: 'e7e5' }, ['c7c5'], 1001),
+    ]);
+    expect((await db.repertoire.get(AFTER_E4))?.moves).toEqual(['c7c5', 'e7e6', 'e7e5']);
+  });
+
   it('reads stored settings over the defaults', async () => {
     await db.settings.put({ ...defaultSettings, coverage: 200, id: 'settings' });
     expect((await readStored()).settings).toEqual({ ...defaultSettings, coverage: 200 });
@@ -282,12 +311,47 @@ describe('previewPick on the committed bundle', () => {
     });
   });
 
+  it('counts the learned cards an edit drops from the repertoire', () => {
+    const view = viewOf([{ ...sicilian, sans: [...sicilian.sans], id: 1 }]);
+    const afterNf3 = [...view.rep.cards.values()].find((c) => c.path.map((m) => m.uci).join(' ') === 'e2e4 c7c5 g1f3');
+    if (!afterNf3) throw new Error('no card after 1.e4 c5 2.Nf3');
+    // Learned: the card after 1.e4 and the card after 1.e4 c5 2.Nf3.
+    const states = new Map([[AFTER_E4, {}], [afterNf3.key, {}]]);
+    // 1…e5 instead of 1…c5 drops every card after 1…c5, the one learned after 2.Nf3 among them.
+    expect(learnedDropped(data, eco.graph, view, states, AFTER_E4, ['e7e5'])).toEqual([afterNf3.key]);
+    // Accepting 1…e5 as well keeps 1…c5 followed: nothing drops.
+    expect(learnedDropped(data, eco.graph, view, states, AFTER_E4, ['c7c5', 'e7e5'])).toEqual([]);
+    // A change below the learned cards drops only cards not learned.
+    const deep = [...view.rep.cards.values()].find((c) => c.path.length === 7);
+    if (!deep) throw new Error('no card at ply 7');
+    const other = data.positions.get(deep.key)?.moves.find((m) => m.uci !== deep.accepted[0]);
+    if (!other) throw new Error('no other move at the deep card');
+    expect(learnedDropped(data, eco.graph, view, states, deep.key, [other.uci])).toEqual([]);
+  });
+
   it('names the conflict of a pick whose move the earlier pick already sets', () => {
     const current = viewOf([{ ...sicilian, sans: [...sicilian.sans], id: 1 }]);
     const preview = previewPick(data, eco.graph, current, { ...french, sans: [...french.sans] });
     expect(preview.cards).toBe(0);
     expect(preview.conflicts).toEqual([{ pickId: 2, key: AFTER_E4, kept: { pickId: 1 } }]);
     expect(conflictText(preview.conflicts[0]!, preview.rep, preview.picks)).toBe('You already play c5 here (Sicilian Defense)');
+  });
+});
+
+describe('editedMoves', () => {
+  it('makes a move the followed one: alone when it was not accepted, else first of the others', () => {
+    expect(editedMoves(['c7c5', 'e7e6'], { kind: 'make', uci: 'e7e5' })).toEqual(['e7e5']);
+    expect(editedMoves(['c7c5', 'e7e6'], { kind: 'make', uci: 'e7e6' })).toEqual(['e7e6', 'c7c5']);
+  });
+
+  it('appends an accepted move once', () => {
+    expect(editedMoves(['c7c5'], { kind: 'add', uci: 'e7e6' })).toEqual(['c7c5', 'e7e6']);
+    expect(editedMoves(['c7c5', 'e7e6'], { kind: 'add', uci: 'e7e6' })).toEqual(['c7c5', 'e7e6']);
+  });
+
+  it('removes a move, never the last one', () => {
+    expect(editedMoves(['c7c5', 'e7e6'], { kind: 'remove', uci: 'c7c5' })).toEqual(['e7e6']);
+    expect(() => editedMoves(['c7c5'], { kind: 'remove', uci: 'c7c5' })).toThrow(RangeError);
   });
 });
 

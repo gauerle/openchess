@@ -5,6 +5,8 @@ import {
   nextOpenBranch,
   positionView,
   reasonText,
+  replay,
+  type EcoGraph,
   type OpeningData,
   type PositionKey,
   type Side,
@@ -12,14 +14,25 @@ import {
 } from '@opening-trainer/core';
 import type { Key } from '@lichess-org/chessground/types';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { now } from '../clock';
+import { dayStartOffset, now } from '../clock';
 import type { EcoData } from '../data/eco';
-import { acceptedSans, defaultSide, setAccepted, useRepertoire, type RepertoireView } from '../data/repertoire-store';
+import {
+  acceptedSans,
+  defaultSide,
+  editAccepted,
+  editedMoves,
+  learnedDropped,
+  useRepertoire,
+  type AcceptedChange,
+  type RepertoireView,
+} from '../data/repertoire-store';
+import { useReviewLog } from '../data/review-log';
 import { repertoireSettings } from '../data/settings';
-import { moveText } from '../drill';
+import { moveText, sessionSettings } from '../drill';
 import { buildRoute } from '../routes';
 import { Board } from './Board';
 import { noMovesText, replyText, yourMoveText } from './builder-text';
+import { EditFlow } from './edit-flow';
 import { errorMessage } from './error-message';
 import { walkLine } from './line';
 import { SideToggle } from './SideToggle';
@@ -43,18 +56,24 @@ const SIDE_NAME: Record<Side, string> = { white: 'White', black: 'Black' };
  */
 export function LineBuilder({ data, eco, side: routeSide, line, go }: LineBuilderProps) {
   const view = useRepertoire(data, eco.graph);
-  if (!view) return <p>Loading your repertoire…</p>;
-  return <Builder view={view} side={routeSide ?? defaultSide(view.picks)} line={line} go={go} />;
+  const log = useReviewLog(true);
+  const [offset] = useState(dayStartOffset);
+  // Learned cards: those with a state in the replayed log (DIRECTIVES.md 1.14 §4.2).
+  const states = useMemo(() => view && log && replay(log, sessionSettings(view.settings, offset)), [view, log, offset]);
+  if (!view || !states) return <p>Loading your repertoire…</p>;
+  return <Builder view={view} eco={eco.graph} states={states} side={routeSide ?? defaultSide(view.picks)} line={line} go={go} />;
 }
 
 interface BuilderProps {
   view: RepertoireView;
+  eco: EcoGraph;
+  states: ReadonlyMap<PositionKey, unknown>;
   side: Side;
   line: string[];
   go: (route: string) => void;
 }
 
-function Builder({ view, side, line, go }: BuilderProps) {
+function Builder({ view, eco, states, side, line, go }: BuilderProps) {
   const { data, rep, settings } = view;
   // Keyed by the moves, so a new route with the same line keeps the walk (and the effect below quiet).
   const lineKey = line.join(',');
@@ -79,17 +98,46 @@ function Builder({ view, side, line, go }: BuilderProps) {
   const last = walked.moves.at(-1);
   const lastMove = last ? ([last.uci.slice(0, 2), last.uci.slice(2, 4)] as [Key, Key]) : undefined;
 
-  const save = (moves: string[]) => {
+  const card = here.card;
+  const accepted = card?.accepted ?? [];
+
+  // Edits go through one flow that asks before dropping learned cards; it reads the latest
+  // position and repertoire, and its question is dropped when you move elsewhere.
+  const latest = useRef({ key, accepted, view, states });
+  latest.current = { key, accepted, view, states };
+  const [, setTick] = useState(0);
+  const [flow] = useState(
+    () =>
+      new EditFlow({
+        learnedDropped: (change) => {
+          const l = latest.current;
+          const base = l.view.accepted.get(l.key)?.moves ?? l.accepted;
+          return learnedDropped(data, eco, l.view, l.states, l.key, editedMoves(base, change)).length;
+        },
+        save: (change) => editAccepted(latest.current.key, change, latest.current.accepted, now()).then(() => undefined),
+      }),
+  );
+  useEffect(() => {
+    flow.cancel();
+    setTick((t) => t + 1);
+  }, [flow, key, side]);
+
+  const run = (action: () => Promise<unknown>) => {
     setSaving(true);
     setError(undefined);
-    setAccepted(key, moves, 'edited', now()).then(
-      () => setSaving(false),
+    action().then(
+      () => {
+        setSaving(false);
+        setTick((t) => t + 1);
+      },
       (e: unknown) => {
         setSaving(false);
         setError(errorMessage(e));
+        setTick((t) => t + 1);
       },
     );
   };
+  const edit = (change: AcceptedChange) => run(() => flow.request(change));
 
   const openBranch = () => {
     const next = nextOpenBranch(data, rep, side, walked.moves, seen.current[side]);
@@ -97,8 +145,6 @@ function Builder({ view, side, line, go }: BuilderProps) {
     else setComplete(true);
   };
 
-  const card = here.card;
-  const accepted = card?.accepted ?? [];
   const inTree = rep.sides[side].reach.has(key);
 
   return (
@@ -168,6 +214,37 @@ function Builder({ view, side, line, go }: BuilderProps) {
             </div>
           )}
 
+          {flow.pending && (
+            <div
+              role="alertdialog"
+              aria-label="Change your move?"
+              data-testid="drop-warning"
+              className="space-y-2 rounded border border-red-300 bg-red-50 p-3"
+            >
+              <p>{flow.pending.text}</p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => run(() => flow.confirm())}
+                  disabled={saving}
+                  className="rounded bg-red-700 px-3 py-1 text-white hover:bg-red-800 disabled:opacity-60"
+                >
+                  Change it
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    flow.cancel();
+                    setTick((t) => t + 1);
+                  }}
+                  className="rounded border border-stone-300 px-3 py-1 hover:bg-stone-100"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           <h2 className="text-sm text-stone-600">{here.turn === 'yours' ? 'Your moves' : 'Their replies'}</h2>
           {here.moves.length === 0 ? (
             <p className="text-sm text-stone-700">{noMovesText(data.meta)}</p>
@@ -180,12 +257,12 @@ function Builder({ view, side, line, go }: BuilderProps) {
                     move={m}
                     ply={ply}
                     first={accepted[0] === m.uci}
-                    editable={card !== undefined && !saving}
+                    editable={card !== undefined && !saving && !flow.pending}
                     canRemove={accepted.length > 1}
                     onPlay={() => to([...ucis, m.uci])}
-                    onMake={() => save(m.mine ? [m.uci, ...accepted.filter((u) => u !== m.uci)] : [m.uci])}
-                    onAlso={() => save([...accepted, m.uci])}
-                    onRemove={() => save(accepted.filter((u) => u !== m.uci))}
+                    onMake={() => edit({ kind: 'make', uci: m.uci })}
+                    onAlso={() => edit({ kind: 'add', uci: m.uci })}
+                    onRemove={() => edit({ kind: 'remove', uci: m.uci })}
                   />
                 ) : (
                   <Reply key={m.uci} move={m} ply={ply} onPlay={() => to([...ucis, m.uci])} />
@@ -221,27 +298,28 @@ const ACTION = 'rounded border border-stone-300 px-2 py-0.5 text-sm hover:bg-sto
 
 /** A move at your turn: play it, make it your move, also accept it, or remove it (never the last one). */
 function YourMove({ move, ply, first, editable, canRemove, onPlay, onMake, onAlso, onRemove }: YourMoveProps) {
+  const name = moveText(ply, move.san);
   return (
     <li className="space-y-1 py-2" data-uci={move.uci} data-mine={move.mine}>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={onPlay} className="rounded px-1 font-mono font-semibold hover:bg-stone-100">
-          {moveText(ply, move.san)}
+          {name}
         </button>
         {move.mine && (
           <span className="rounded bg-amber-100 px-2 text-sm text-amber-900">{first ? 'Your move' : 'Also accepted'}</span>
         )}
         {editable && !first && (
-          <button type="button" onClick={onMake} className={ACTION}>
+          <button type="button" onClick={onMake} aria-label={`Make ${name} my move`} className={ACTION}>
             Make this my move
           </button>
         )}
         {editable && !move.mine && (
-          <button type="button" onClick={onAlso} className={ACTION}>
+          <button type="button" onClick={onAlso} aria-label={`Also accept ${name}`} className={ACTION}>
             Also accept
           </button>
         )}
         {editable && move.mine && canRemove && (
-          <button type="button" onClick={onRemove} className={ACTION}>
+          <button type="button" onClick={onRemove} aria-label={`Remove ${name}`} className={ACTION}>
             Remove
           </button>
         )}

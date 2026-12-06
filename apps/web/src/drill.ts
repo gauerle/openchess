@@ -5,6 +5,7 @@ import {
   buildSession,
   coveredReplies,
   currentPrompt,
+  endedLabel,
   formatEval,
   isDue,
   isSound,
@@ -274,7 +275,7 @@ export function sourceLabel(e: SourcedEvaluation): string {
     case 'stockfish':
       return '(Stockfish)';
     case 'position':
-      return e.evaluation.mate !== undefined ? '(checkmate)' : '(stalemate)';
+      return endedLabel(e.evaluation);
   }
 }
 
