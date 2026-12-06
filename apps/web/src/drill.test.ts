@@ -459,31 +459,53 @@ describe('a session on a small line (White: 1.e4 e5 2.Nf3 Nc6 3.Bc4)', () => {
     // The schedule is kept.
     expect(session.cardStates.get(k(2))).toEqual(before);
 
-    // Then the reviews, as before.
+    // Then the reviews: the card just shown is not asked again in this session (DIRECTIVES 1.17),
+    // it plays itself on the line of the card before it.
     expect(session.view.prompt).toMatchObject({ key: k(0), mode: 'due' });
-    session.move('e2e4', ++t);
-    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
+    const rest = [...session.move('e2e4', ++t), ...answerAll(session, () => ++t, inp)];
+    expect(logs(rest).map((e) => e.cardKey)).toEqual([k(0)]);
+    // A shown card is no new card, and no review.
+    expect(session.view.summary).toMatchObject({ learned: 0, reviewed: 1 });
+    expect(session.cardStates.get(k(2))).toEqual(before);
+
+    // The next session does not show it again, and asks it: it stayed due.
+    const later = [...log, ...logs(shown), ...logs(rest)];
+    const inp2 = input(later, accepted);
+    const next = new DrillSession(inp2, ++t);
+    // 1.e4 was just reviewed: it plays itself.
+    expect(next.view.prompt).toMatchObject({ key: k(2), mode: 'due' });
 
     // The old move is not accepted any more.
-    expect(session.move('g1f3', ++t)).toEqual([]);
-    expect(session.view.slip).toEqual({ played: 'Nf3' });
-    session.answer(true, ++t);
-    const writes = session.move('f1c4', ++t);
+    expect(next.move('g1f3', ++t)).toEqual([]);
+    expect(next.view.slip).toEqual({ played: 'Nf3' });
+    next.answer(true, ++t);
+    const writes = next.move('f1c4', ++t);
     expect(logs(writes)).toEqual([
       { v: 1, ts: t, cardKey: k(2), move: 'f1c4', grade: 'hard', assisted: false, flags: ['slip'], source: 'drill' },
     ]);
     expect(writes.some((w) => w.kind === 'accepted')).toBe(false);
     // The review continues the card's history: one more review on the state it had.
-    expect(session.cardStates.get(k(2))).toMatchObject({ introducedAt: before?.introducedAt, fsrs: { reps: (before?.fsrs?.reps ?? 0) + 1 } });
+    expect(next.cardStates.get(k(2))).toMatchObject({ introducedAt: before?.introducedAt, fsrs: { reps: (before?.fsrs?.reps ?? 0) + 1 } });
     expect(before?.fsrs?.reps).toBeGreaterThan(0);
-    const rest = answerAll(session, () => ++t, inp);
-    // A shown card is no new card.
-    expect(session.view.summary).toMatchObject({ learned: 0, reviewed: 2 });
+  });
 
-    // The next session does not show it again.
-    const later = [...log, ...logs(shown), ...logs(writes), ...logs(rest)];
-    const next = new DrillSession(input(later, accepted), t + 10 * DAY);
-    expect(next.view.prompt?.mode).toBe('due');
+  it('a card shown after an edit is not asked again in the session, not even as a learning step (DIRECTIVES 1.17)', () => {
+    const e = (ts: number, cardKey: PositionKey, move: string, grade: LogEntry['grade']): LogEntry => ({
+      v: 1, ts, cardKey, move, grade, assisted: grade === null, flags: grade === null ? ['introduced'] : [], source: 'drill',
+    });
+    // Both cards in their 10-minute learning step, due at T0 + 11 min; 2.Nf3 then changed to 2.Bc4.
+    const log = [e(T0, k(0), 'e2e4', null), e(T0, k(2), 'g1f3', null), e(T0 + MIN, k(0), 'e2e4', 'good'), e(T0 + MIN, k(2), 'g1f3', 'good')];
+    const accepted = new Map<PositionKey, StoredAccepted>([[k(2), { key: k(2), moves: ['f1c4'], source: 'edited', ts: T0 + 2 * MIN }]]);
+    const inp = input(log, accepted);
+    let t = T0 + 20 * MIN;
+    const session = new DrillSession(inp, t);
+    expect(session.view.prompt).toMatchObject({ key: k(2), mode: 'new' });
+    const writes = answerAll(session, () => ++t, inp);
+    expect(logs(writes).map((x) => [x.cardKey, x.grade, x.flags])).toEqual([
+      [k(2), null, ['shown']],
+      [k(0), 'good', []],
+    ]);
+    expect(session.view.status).toBe('finished');
   });
 
   it('a sound other order whose most played reply leads back asks for the move you skipped', () => {

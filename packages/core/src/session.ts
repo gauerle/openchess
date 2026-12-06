@@ -74,12 +74,20 @@ function lineSteps(rep: Repertoire, card: Card, mode: (c: Card) => StepMode): It
  * of its line: the due cards on it are `due` (and covered), introduced cards between its first and
  * last due card are `check`, everything else plays itself, so a card is asked once per session.
  * On equal depth, the card earlier in repertoire order goes first. Items in repertoire order.
+ * Cards in `shown` (shown in this session after an edit) are never asked: they are not due here
+ * and play themselves on other lines; they stay due for the next session (DIRECTIVES 1.17 §5).
  */
-function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState>, s: SessionSettings, now: number): Item[] {
+function reviewItems(
+  rep: Repertoire,
+  states: ReadonlyMap<PositionKey, CardState>,
+  s: SessionSettings,
+  now: number,
+  shown: ReadonlySet<PositionKey>,
+): Item[] {
   const due = [...rep.cards.values()]
     .filter((c) => {
       const state = states.get(c.key);
-      return state !== undefined && isDue(state, now, s);
+      return state !== undefined && !shown.has(c.key) && isDue(state, now, s);
     })
     .sort((a, b) => b.reach - a.reach || compareCards(a, b))
     .slice(0, s.sessionSize);
@@ -93,7 +101,7 @@ function reviewItems(rep: Repertoire, states: ReadonlyMap<PositionKey, CardState
     const steps = lineSteps(rep, card, (c) => {
       if (covered.has(c.key) || keys.indexOf(c.key) < first) return 'auto';
       if (dueKeys.has(c.key)) return 'due';
-      return states.has(c.key) ? 'check' : 'auto';
+      return states.has(c.key) && !shown.has(c.key) ? 'check' : 'auto';
     });
     for (const st of steps) if (st.mode === 'due') covered.add(st.key);
     items.push({ kind: 'review', side: card.side, steps });
@@ -233,7 +241,8 @@ function lessonItems(
 
 /**
  * The session's items (DIRECTIVES §5.3): edited learned cards shown once (`show`, DIRECTIVES 1.16
- * §4.2; see `showItems`), due reviews in repertoire order, then lesson introductions, then lesson
+ * §4.2; see `showItems`), due reviews in repertoire order (a card shown here is not asked in
+ * this session, 1.17), then lesson introductions, then lesson
  * quizzes. Retries of failed cards and `learningItems` come after them, from the caller. `states`
  * must be `replay(log, s)`; `dayStart` is the start of the local day holding `now` for
  * `s.dayStartOffset` (DIRECTIVES 1.7 §5.2); `edits` gives, by position, when its accepted moves
@@ -258,11 +267,9 @@ export function buildSession(
   if (dayStart !== expected) {
     throw new RangeError(`dayStart ${dayStart} is not the start of the local day holding ${now} (${expected})`);
   }
-  return [
-    ...showItems(rep, states, log, s, edits),
-    ...reviewItems(rep, states, s, now),
-    ...lessonItems(rep, lessons, states, log, s, now),
-  ];
+  const shows = showItems(rep, states, log, s, edits);
+  const shown = new Set(shows.map((item) => item.steps.at(-1)!.key));
+  return [...shows, ...reviewItems(rep, states, s, now, shown), ...lessonItems(rep, lessons, states, log, s, now)];
 }
 
 /**

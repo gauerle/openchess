@@ -418,6 +418,34 @@ describe('show items: a learned card whose move was edited is shown once (DIRECT
     expect(show!.steps.at(-1)).toMatchObject({ uci: rep.cards.get(l(2))!.accepted[0], accepted: rep.cards.get(l(2))!.accepted });
   });
 
+  test('a card shown in a session is not asked as a review in it, and is auto on other lines (DIRECTIVES 1.17)', () => {
+    const rep = repertoire(singleLine(long));
+    // l(0), l(2) and l(4) introduced only, so all due; l(2) introduced with 2.Bc4, now 2.Nf3.
+    const intro = (c: PositionKey, move: string) => ({ ...entry(now - 3 * DAY, c, null), move });
+    const log = [intro(l(0), 'e2e4'), intro(l(2), 'f1c4'), intro(l(4), 'f1c4')];
+    const s = settings({ newPerDay: 0 });
+    const items = showSession(rep, log, edited([[l(2), now - 5 * MIN]]), s);
+    expect(kinds(items)).toEqual(['show', 'review']);
+    expect(items[0]!.steps.at(-1)!.key).toBe(l(2));
+    // The review asks l(0) and l(4); l(2) on its line plays itself (not due, not check).
+    expect(modes(items[1]!)).toEqual([
+      [l(0), 'due'],
+      [l(2), 'auto'],
+      [l(4), 'due'],
+    ]);
+    expect(items.some((i) => i.kind !== 'show' && modes(i).some(([k, m]) => k === l(2) && m !== 'auto'))).toBe(false);
+    // It stays due: once the show is logged, the next session asks it.
+    const later = now + 2 * MIN;
+    const shownLog = [...log, { ...shown(now + MIN, l(2)), move: 'g1f3' }];
+    const next = buildSession(rep, [], replay(shownLog, s), shownLog, s, later, dayStart, edited([[l(2), now - 5 * MIN]]));
+    expect(kinds(next)).toEqual(['review']);
+    expect(modes(next[0]!)).toEqual([
+      [l(0), 'due'],
+      [l(2), 'due'],
+      [l(4), 'due'],
+    ]);
+  });
+
   test('a shown card is not shown again: its last log entry is after the edit', () => {
     const rep = repertoire(singleLine(long));
     const edit = now - 5 * MIN;

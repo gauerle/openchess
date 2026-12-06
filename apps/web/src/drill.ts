@@ -306,6 +306,8 @@ export class DrillSession {
   private readonly entries: LogEntry[] = [];
   private readonly items: Item[];
   private readonly retries: Item[] = [];
+  /** Cards shown in this session after an edit: never asked in it (DIRECTIVES.md 1.17 §5). */
+  private readonly shown = new Set<PositionKey>();
   /** Cards whose failed retry was queued again (at most once per session). */
   private readonly requeued = new Set<PositionKey>();
   private item?: Item;
@@ -342,6 +344,8 @@ export class DrillSession {
     const edits = new Map<PositionKey, number>();
     for (const [key, entry] of input.accepted) if (entry.source === 'edited') edits.set(key, entry.ts);
     this.items = buildSession(input.rep, input.lessons, this.states, this.log, this.s, now, dayStart, edits);
+    // A card shown here is not asked again in this session, not even as a learning step (DIRECTIVES.md 1.17 §5).
+    for (const item of this.items) if (item.kind === 'show') this.shown.add(item.steps.at(-1)!.key);
     this.nextItem(now, []);
   }
 
@@ -707,8 +711,8 @@ export class DrillSession {
   private nextItem(now: number, writes: Write[]): void {
     let item = this.items.shift() ?? this.retries.shift();
     if (!item) {
-      // Nothing is pending here (no items or retries left), so nothing is excluded.
-      this.items.push(...learningItems(this.input.rep, this.states, this.s, now, new Set()));
+      // Nothing is pending here (no items or retries left); only cards shown in this session are left out.
+      this.items.push(...learningItems(this.input.rep, this.states, this.s, now, this.shown));
       item = this.items.shift();
     }
     delete this.prompt;

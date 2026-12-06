@@ -237,29 +237,34 @@ test('pick an opening, learn its first lessons, review them, back up and restore
   await expect(page.getByText(/^[1-9]\d* cards? due$/)).toBeVisible();
   await page.getByRole('link', { name: 'Start session' }).click();
   // First the card is shown once with its new move, as a lesson step (DIRECTIVES.md 1.16), before
-  // the reviews; then, at its review (its history is kept), the old move is no longer accepted and
-  // the new one is. The card after 1.e4, changed to 1…e5 and back to 1…c5 above, still has the
-  // move it was learned with, so it is not shown.
+  // the reviews, and it is not asked again in that session (1.17). The card after 1.e4, changed to
+  // 1…e5 and back to 1…c5 above, still has the move it was learned with, so it is not shown.
   expect(card).not.toBe(afterE4);
   known.set(card, chosen);
-  let shownAt = -1;
-  let atCard = false;
-  let prompts = 0;
+  let shown = 0;
   await runSession(page, known, undefined, async (key, mode) => {
-    prompts++;
     if (key === afterE4) expect(mode).not.toBe('new');
     if (key !== card) return false;
-    if (mode === 'new') {
-      expect(shownAt).toBe(-1);
-      expect(atCard).toBe(false);
-      shownAt = prompts;
-      await expect(prompt).toHaveAttribute('data-uci', chosen);
-      await expect(prompt).toContainText(new RegExp(`Play \\d+…${chosenSan.replace(/[+#]/g, '\\$&')}`));
-      await expect(page.getByText('Your choice')).toBeVisible();
-      // The Wikibooks panel after the move, as in a lesson.
-      await expect(page.getByTestId('wikibooks')).toBeVisible();
-      return false;
-    }
+    expect(mode).toBe('new');
+    shown++;
+    await expect(prompt).toHaveAttribute('data-uci', chosen);
+    await expect(prompt).toContainText(new RegExp(`Play \\d+…${chosenSan.replace(/[+#]/g, '\\$&')}`));
+    await expect(page.getByText('Your choice')).toBeVisible();
+    // The Wikibooks panel after the move, as in a lesson.
+    await expect(page.getByTestId('wikibooks')).toBeVisible();
+    return false;
+  });
+  expect(shown).toBe(1);
+  await expect(page.getByTestId('failed')).toHaveText('0');
+
+  // It stayed due: the next session asks it as a review (its history is kept), where the old move
+  // is no longer accepted and the new one is. It is not shown again.
+  await page.getByRole('link', { name: 'Back home' }).click();
+  await page.getByRole('link', { name: 'Start session' }).click();
+  let atCard = false;
+  await runSession(page, known, undefined, async (key, mode) => {
+    if (key !== card) return false;
+    expect(mode).not.toBe('new');
     if (atCard) return false;
     atCard = true;
     expect(mode).toBe('due');
@@ -268,7 +273,6 @@ test('pick an opening, learn its first lessons, review them, back up and restore
     await page.getByRole('button', { name: 'Slip — try again' }).click();
     return true;
   });
-  expect(shownAt).toBeGreaterThan(0);
   expect(atCard).toBe(true);
   await expect(page.getByTestId('failed')).toHaveText('0');
   // Backup: export, a file from another app changes nothing, clear storage, import; Home shows the
