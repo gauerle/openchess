@@ -4,6 +4,7 @@ import {
   droppedCards,
   ecoNameAt,
   nameLabel,
+  pickRemovalSwitches,
   splitLessons,
   type AcceptedEntry,
   type Card,
@@ -31,11 +32,22 @@ export async function addPick(p: Omit<Pick, 'id'>): Promise<number> {
 }
 
 /**
- * Removes a pick (DIRECTIVES.md 1.16 §4.2): only its `picks` row. The review log and the accepted
- * moves stay, so adding the same pick again brings its cards back with their history.
+ * Removes a pick (DIRECTIVES.md 1.17 §4.2): its `picks` row, and in the same transaction the learned
+ * moves that came only from it switch to the remaining picks' moves (core `pickRemovalSwitches`),
+ * stored at `ts` so the switched cards are shown once with their new move. The review log stays,
+ * and so do the other accepted moves, so adding the same pick again brings back the cards that did
+ * not switch, with their history.
  */
-export async function removePick(id: number): Promise<void> {
-  await db.picks.delete(id);
+export async function removePick(id: number, ts: number): Promise<void> {
+  await db.transaction('rw', db.picks, db.repertoire, async () => {
+    const picks = await db.picks.toArray();
+    const removed = picks.find((p) => p.id === id);
+    if (!removed) return;
+    const accepted = new Map((await db.repertoire.toArray()).map((e): [PositionKey, StoredAccepted] => [e.key, e]));
+    const switches = pickRemovalSwitches(removed, picks.filter((p) => p.id !== id), accepted);
+    await db.picks.delete(id);
+    await db.repertoire.bulkPut([...switches.values()].map((e) => ({ ...e, ts })));
+  });
 }
 
 /**
@@ -157,7 +169,8 @@ export function learnedDropped(
 
 /**
  * The learned cards (those with a state in `states`) that would leave the repertoire if the pick
- * `pickId` were removed (DIRECTIVES.md 1.16 §4.2).
+ * `pickId` were removed, with the learned moves that came only from it switched to the remaining
+ * picks' moves, as `removePick` does (DIRECTIVES.md 1.17 §4.2).
  */
 export function pickDropped(
   data: OpeningData,
@@ -166,8 +179,14 @@ export function pickDropped(
   states: ReadonlyMap<PositionKey, unknown>,
   pickId: number,
 ): PositionKey[] {
+  const removed = view.picks.find((p) => p.id === pickId);
+  if (!removed) return [];
   const picks = view.picks.filter((p) => p.id !== pickId);
-  const after = buildRepertoire(data, eco, picks, view.accepted, repertoireSettings(view.settings));
+  const accepted = new Map<PositionKey, AcceptedEntry>([
+    ...view.accepted,
+    ...pickRemovalSwitches(removed, picks, view.accepted),
+  ]);
+  const after = buildRepertoire(data, eco, picks, accepted, repertoireSettings(view.settings));
   return droppedCards(view.rep, after).filter((k) => states.has(k));
 }
 

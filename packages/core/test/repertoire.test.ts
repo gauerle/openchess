@@ -3,6 +3,8 @@ import {
   buildEcoGraph,
   buildRepertoire,
   coveredReplies,
+  droppedCards,
+  pickRemovalSwitches,
   expectedScore,
   keyAfterMoves,
   practicalEstimate,
@@ -960,5 +962,77 @@ describe('coveredReplies', () => {
     );
     expect(followed).toEqual(new Set(['c7c5', 'e7e5']));
     expect(coveredReplies(data, afterE4, card.reach, settings(10))).toEqual(followed);
+  });
+});
+
+describe('pickRemovalSwitches (DIRECTIVES 1.17 §4.2)', () => {
+  const sicilian = pick(1, 'black', 'B20', 'Sicilian Defense', ['e4', 'c5']);
+  const french = pick(2, 'black', 'C00', 'French Defense', ['e4', 'e6']);
+  const black = fixtureData([
+    { line: [], san: 'e4', games: 1000 },
+    { line: ['e4'], san: 'c5', games: 500 },
+    { line: ['e4'], san: 'e6', games: 400 },
+    { line: ['e4', 'c5'], san: 'Nf3', games: 500 },
+    { line: ['e4', 'c5', 'Nf3'], san: 'd6', games: 500 },
+    { line: ['e4', 'e6'], san: 'd4', games: 400 },
+    { line: ['e4', 'e6', 'd4'], san: 'd5', games: 400 },
+  ]);
+  const afterE4 = key(['e4']);
+  const afterNf3 = key(['e4', 'c5', 'Nf3']);
+  const learned = (entries: [PositionKey, string, AcceptedEntry['source']][]) =>
+    new Map(entries.map(([k, uci, source]): [PositionKey, AcceptedEntry] => [k, { key: k, moves: [uci], source }]));
+  const applied = (accepted: ReadonlyMap<PositionKey, AcceptedEntry>, switches: ReadonlyMap<PositionKey, AcceptedEntry>) =>
+    new Map([...accepted, ...switches]);
+
+  it('a learned move that came from the removed pick switches to the remaining pick\'s move, and the old line drops', () => {
+    const accepted = learned([[afterE4, 'c7c5', 'introduced'], [afterNf3, 'd7d6', 'introduced']]);
+    const before = buildRepertoire(black, noBook, [sicilian, french], accepted, settings(100));
+    // The learned 1…c5 beats the French line move while the Sicilian is there.
+    expect(before.cards.get(afterE4)?.accepted).toEqual(['c7c5']);
+    const switches = pickRemovalSwitches(sicilian, [french], accepted);
+    expect(switches).toEqual(new Map([[afterE4, { key: afterE4, moves: ['e7e6'], source: 'introduced' }]]));
+    const after = buildRepertoire(black, noBook, [french], applied(accepted, switches), settings(100));
+    expect(after.cards.get(afterE4)?.accepted).toEqual(['e7e6']);
+    expect(droppedCards(before, after)).toContain(afterNf3);
+    // Without the switch the Sicilian tree would stay.
+    expect(buildRepertoire(black, noBook, [french], accepted, settings(100)).cards.has(afterNf3)).toBe(true);
+  });
+
+  it('never touches your own choice (an edited entry)', () => {
+    const accepted = learned([[afterE4, 'c7c5', 'edited']]);
+    expect(pickRemovalSwitches(sicilian, [french], accepted)).toEqual(new Map());
+  });
+
+  it('leaves an entry where no remaining pick has a line move', () => {
+    const accepted = learned([[afterE4, 'c7c5', 'introduced']]);
+    expect(pickRemovalSwitches(sicilian, [], accepted)).toEqual(new Map());
+    const queensPawn = pick(3, 'black', 'D00', "Queen's Pawn Game", ['d4', 'd5']);
+    expect(pickRemovalSwitches(sicilian, [queensPawn], accepted)).toEqual(new Map());
+    // A White pick is never a remaining pick for a Black entry.
+    expect(pickRemovalSwitches(sicilian, [kingsPawn], accepted)).toEqual(new Map());
+  });
+
+  it('leaves an entry whose move is not the removed pick\'s line move', () => {
+    // Removing the French while 1…c5 was learned from the Sicilian.
+    const accepted = learned([[afterE4, 'c7c5', 'introduced']]);
+    expect(pickRemovalSwitches(french, [sicilian], accepted)).toEqual(new Map());
+  });
+
+  it('changes no entry when the removed pick has no learned cards', () => {
+    expect(pickRemovalSwitches(sicilian, [french], new Map())).toEqual(new Map());
+  });
+
+  it('White picks that share 1.e4: only the move where the lines part switches', () => {
+    const scotch = pick(2, 'white', 'C45', 'Scotch Game', ['e4', 'e5', 'Nf3', 'Nc6', 'd4']);
+    const beforeBc4 = key(['e4', 'e5', 'Nf3', 'Nc6']);
+    const afterE5 = key(['e4', 'e5']);
+    const accepted = learned([
+      [start, 'e2e4', 'introduced'],
+      [afterE5, 'g1f3', 'introduced'],
+      [beforeBc4, 'f1c4', 'introduced'],
+    ]);
+    expect(pickRemovalSwitches(italian, [scotch], accepted)).toEqual(
+      new Map([[beforeBc4, { key: beforeBc4, moves: ['d2d4'], source: 'introduced' }]]),
+    );
   });
 });

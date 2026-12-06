@@ -159,7 +159,7 @@ export interface DrillInput {
   rep: Repertoire;
   lessons: readonly Lesson[];
   picks: readonly Pick[];
-  /** The stored accepted moves, with when each was stored (an edited learned card is shown once, DIRECTIVES.md 1.16). */
+  /** The stored accepted moves, with when each was stored (a learned card whose move changed is shown once, DIRECTIVES.md 1.16, 1.17). */
   accepted: ReadonlyMap<PositionKey, StoredAccepted>;
   settings: Settings;
   /** The review log as stored when the session starts. */
@@ -339,10 +339,12 @@ export class DrillSession {
     this.log = [...input.log];
     this.states = replay(this.log, this.s);
     const dayStart = localDayStart(now, this.s.dayStartOffset);
-    // When each position's accepted moves were last changed by an edit: a learned card edited
-    // after its last log entry is shown once with its new move (DIRECTIVES.md 1.16 §4.2).
+    // When each position's accepted moves were last stored: a learned card whose move changed after
+    // its last log entry, by an edit or by removing the pick it came from, is shown once with its
+    // new move (DIRECTIVES.md 1.16, 1.17 §4.2). An introduction stores the move it logs, so it
+    // never shows a card by itself.
     const edits = new Map<PositionKey, number>();
-    for (const [key, entry] of input.accepted) if (entry.source === 'edited') edits.set(key, entry.ts);
+    for (const [key, entry] of input.accepted) edits.set(key, entry.ts);
     this.items = buildSession(input.rep, input.lessons, this.states, this.log, this.s, now, dayStart, edits);
     // A card shown here is not asked again in this session, not even as a learning step (DIRECTIVES.md 1.17 §5).
     for (const item of this.items) if (item.kind === 'show') this.shown.add(item.steps.at(-1)!.key);

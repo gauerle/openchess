@@ -55,7 +55,7 @@ describe('EditFlow', () => {
 
   it('removing a pick that drops learned cards asks first: Cancel keeps the pick, Change it removes it (DIRECTIVES 1.16)', async () => {
     const id = await addPick({ side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] });
-    const f = new EditFlow<number>({ learnedDropped: () => 2, save: (pickId) => removePick(pickId) });
+    const f = new EditFlow<number>({ learnedDropped: () => 2, save: (pickId) => removePick(pickId, 1000) });
     expect(await f.request(id)).toBe('asked');
     expect(f.pending?.text).toBe('This removes 2 learned cards from your repertoire. Their history is kept if you switch back.');
     f.cancel();
@@ -69,7 +69,7 @@ describe('EditFlow', () => {
 
   it('removing a pick that drops no learned card removes it at once', async () => {
     const id = await addPick({ side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] });
-    const f = new EditFlow<number>({ learnedDropped: () => 0, save: (pickId) => removePick(pickId) });
+    const f = new EditFlow<number>({ learnedDropped: () => 0, save: (pickId) => removePick(pickId, 1000) });
     expect(await f.request(id)).toBe('saved');
     expect((await readStored()).picks).toEqual([]);
   });

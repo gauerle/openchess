@@ -32,6 +32,7 @@ export {
 export {
   buildRepertoire,
   coveredReplies,
+  pickRemovalSwitches,
   playFromKey,
   PLY_CAP,
   type AcceptedEntry,

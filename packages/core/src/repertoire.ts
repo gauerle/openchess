@@ -161,6 +161,44 @@ function pickLine(pick: Pick): PickLine {
   return { pick, keys, moves, openAt };
 }
 
+/** A pick's line move at each of its side's positions on the line (the first time the line passes there). */
+function lineMovesOf(pick: Pick): Map<PositionKey, string> {
+  const line = pickLine(pick);
+  const out = new Map<PositionKey, string>();
+  line.moves.forEach((move, i) => {
+    const k = line.keys[i]!;
+    if (sideToMove(k) === pick.side && !out.has(k)) out.set(k, move.uci);
+  });
+  return out;
+}
+
+/**
+ * The accepted entries that give way when `removed` is taken out of your picks (DIRECTIVES.md §4.2,
+ * 1.17): an `introduced` entry whose first move is the removed pick's line move there switches to the
+ * line move of the first remaining pick (by id, same side) that has a different line move there. An
+ * `edited` entry, your own choice, never switches. Returns the replacement entries by position.
+ */
+export function pickRemovalSwitches(
+  removed: Pick,
+  remaining: readonly Pick[],
+  accepted: ReadonlyMap<PositionKey, AcceptedEntry>,
+): Map<PositionKey, AcceptedEntry> {
+  const out = new Map<PositionKey, AcceptedEntry>();
+  const removedMoves = lineMovesOf(removed);
+  const others = remaining
+    .filter((p) => p.side === removed.side && p.id !== removed.id)
+    .sort((a, b) => a.id - b.id)
+    .map(lineMovesOf);
+  for (const [key, uci] of removedMoves) {
+    const entry = accepted.get(key);
+    if (!entry || entry.source !== 'introduced' || entry.moves[0] !== uci) continue;
+    const next = others.map((m) => m.get(key)).find((m) => m !== undefined);
+    if (next === undefined || next === uci) continue;
+    out.set(key, { key, moves: [next], source: 'introduced' });
+  }
+  return out;
+}
+
 /** Plays a UCI move from a key; `undefined` when the key or the move is not valid. */
 export function playFromKey(key: PositionKey, uci: string): LineMove | undefined {
   const setup = parseFen(key);

@@ -1,9 +1,10 @@
 import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
-import type { Card, Conflict, Lesson, OpeningData, Pick, PositionKey, Repertoire, Side } from '@opening-trainer/core';
+import type { Card, Conflict, Lesson, LogEntry, OpeningData, Pick, PositionKey, Repertoire, Side } from '@opening-trainer/core';
 import initSqlJs from 'sql.js';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadBundle } from './bundle';
+import { DrillSession } from '../drill';
 import { appendLog, db } from './db';
 import { loadEco, type EcoData } from './eco';
 import {
@@ -214,14 +215,14 @@ describe('stores', () => {
     expect((await db.repertoire.get(AFTER_E4))?.moves).toEqual(['c7c5', 'e7e6', 'e7e5']);
   });
 
-  it('removes a pick and nothing else: the review log and the accepted moves stay (DIRECTIVES 1.16)', async () => {
+  it('removes a pick; with no remaining pick to switch to, the review log and the accepted moves stay (DIRECTIVES 1.16)', async () => {
     const sicilian = await addPick({ side: 'black', eco: 'B20', name: 'Sicilian Defense', sans: ['e4', 'c5'] });
     const kingsPawn = await addPick({ side: 'white', eco: 'B00', name: "King's Pawn Game", sans: ['e4'] });
     await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
     await appendLog({ v: 1, ts: 1000, cardKey: AFTER_E4, move: 'c7c5', grade: null, assisted: true, flags: ['introduced'], source: 'drill' });
     const log = await db.reviewLog.toArray();
     const accepted = await db.repertoire.toArray();
-    await removePick(sicilian);
+    await removePick(sicilian, 2000);
     expect((await readStored()).picks.map((p) => p.id)).toEqual([kingsPawn]);
     expect(await db.reviewLog.toArray()).toEqual(log);
     expect(await db.repertoire.toArray()).toEqual(accepted);
@@ -383,6 +384,86 @@ describe('previewPick on the committed bundle', () => {
     expect(settingsDropped(data, eco.graph, view, states, { ...defaultSettings, newPerDay: 20 })).toEqual([]);
     // Cards not learned do not count.
     expect(settingsDropped(data, eco.graph, view, new Map(), { ...defaultSettings, depth: 1 })).toEqual([]);
+  });
+
+  describe('removing a pick switches the learned moves that came only from it (DIRECTIVES 1.17 §4.2)', () => {
+    const introduced = (ts: number, cardKey: PositionKey, move: string): LogEntry => ({
+      v: 1, ts, cardKey, move, grade: null, assisted: true, flags: ['introduced'], source: 'drill',
+    });
+
+    beforeEach(async () => {
+      await Promise.all(db.tables.map((t) => t.clear()));
+    });
+
+    /** Sicilian first, French second; 1…c5 and 2…d6 learned from the Sicilian. */
+    async function learnedSicilian(): Promise<{ sicilianId: number; frenchId: number; afterNf3: PositionKey }> {
+      const sicilianId = await addPick({ ...sicilian, sans: [...sicilian.sans] });
+      const frenchId = await addPick({ ...french, sans: [...french.sans] });
+      const view = viewOf([{ ...sicilian, sans: [...sicilian.sans], id: sicilianId }]);
+      const card = [...view.rep.cards.values()].find((c) => c.path.map((m) => m.uci).join(' ') === 'e2e4 c7c5 g1f3');
+      if (!card) throw new Error('no card after 1.e4 c5 2.Nf3');
+      await setAccepted(AFTER_E4, ['c7c5'], 'introduced', 1000);
+      await setAccepted(card.key, [card.accepted[0]!], 'introduced', 1000);
+      await appendLog(introduced(1000, AFTER_E4, 'c7c5'));
+      await appendLog(introduced(1000, card.key, card.accepted[0]!));
+      return { sicilianId, frenchId, afterNf3: card.key };
+    }
+
+    async function storedView(): Promise<RepertoireView> {
+      const stored = await readStored();
+      return { ...stored, data, ...buildView(data, eco.graph, stored) };
+    }
+
+    it('counts the learned cards that drop once the move switches', async () => {
+      const { sicilianId, frenchId, afterNf3 } = await learnedSicilian();
+      const view = await storedView();
+      // The learned 1…c5 is followed while the Sicilian is there.
+      expect(view.rep.cards.get(AFTER_E4)?.accepted).toEqual(['c7c5']);
+      const states = new Map([[AFTER_E4, {}], [afterNf3, {}]]);
+      // The card after 1.e4 stays (now with 1…e6); the one after 2.Nf3 drops.
+      expect(pickDropped(data, eco.graph, view, states, sicilianId)).toEqual([afterNf3]);
+      // Removing the French changes no learned move: nothing learned drops.
+      expect(pickDropped(data, eco.graph, view, states, frenchId)).toEqual([]);
+    });
+
+    it('removes the pick and switches the move in one transaction', async () => {
+      const { sicilianId, frenchId, afterNf3 } = await learnedSicilian();
+      const log = await db.reviewLog.toArray();
+      const deeper = await db.repertoire.get(afterNf3);
+      await removePick(sicilianId, 5000);
+      expect((await readStored()).picks.map((p) => p.id)).toEqual([frenchId]);
+      expect(await db.repertoire.get(AFTER_E4)).toEqual({ key: AFTER_E4, moves: ['e7e6'], source: 'introduced', ts: 5000 });
+      // Only the move where the lines part switches; the log stays.
+      expect(await db.repertoire.get(afterNf3)).toEqual(deeper);
+      expect(await db.reviewLog.toArray()).toEqual(log);
+      expect((await storedView()).rep.cards.get(AFTER_E4)?.accepted).toEqual(['e7e6']);
+    });
+
+    it('a failed write keeps the pick and the learned move', async () => {
+      const { sicilianId } = await learnedSicilian();
+      const before = await db.repertoire.toArray();
+      const failing = vi.spyOn(db.repertoire, 'bulkPut').mockRejectedValueOnce(new Error('disk full'));
+      await expect(removePick(sicilianId, 5000)).rejects.toThrow('disk full');
+      failing.mockRestore();
+      expect((await readStored()).picks.map((p) => p.id)).toContain(sicilianId);
+      expect(await db.repertoire.toArray()).toEqual(before);
+    });
+
+    it('never switches your own choice', async () => {
+      const { sicilianId } = await learnedSicilian();
+      await editAccepted(AFTER_E4, { kind: 'make', uci: 'c7c5' }, ['c7c5'], 2000);
+      await removePick(sicilianId, 5000);
+      expect(await db.repertoire.get(AFTER_E4)).toEqual({ key: AFTER_E4, moves: ['c7c5'], source: 'edited', ts: 2000 });
+    });
+
+    it('the next session shows the switched card once with its new move', async () => {
+      const { sicilianId } = await learnedSicilian();
+      await removePick(sicilianId, 5000);
+      const view = await storedView();
+      const log = await db.reviewLog.toArray();
+      const session = new DrillSession({ ...view, log, dayStartOffset: 0 }, 6000);
+      expect(session.view.prompt).toMatchObject({ key: AFTER_E4, mode: 'new', show: { uci: 'e7e6' } });
+    });
   });
 
   it('names the conflict of a pick whose move the earlier pick already sets', () => {

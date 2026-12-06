@@ -1,6 +1,6 @@
 import { aboutOneIn, nameLabel, reasonText, replay, type OpeningData, type Pick, type PositionKey, type Side } from '@opening-trainer/core';
 import { useMemo, useRef, useState } from 'react';
-import { dayStartOffset } from '../clock';
+import { dayStartOffset, now } from '../clock';
 import type { EcoData } from '../data/eco';
 import {
   acceptedSans,
@@ -58,7 +58,7 @@ export function Repertoire({ data, eco, side: routeSide, go }: RepertoireProps) 
           const l = latest.current;
           return l.view && l.states ? pickDropped(data, eco.graph, l.view, l.states, pickId).length : 0;
         },
-        save: (pickId) => removePick(pickId),
+        save: (pickId) => removePick(pickId, now()),
       }),
   );
 
