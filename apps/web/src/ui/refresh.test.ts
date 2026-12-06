@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REFRESH_MS, watchRefresh, type RefreshTargets } from './refresh';
+import { REFRESH_MS, SETTLE_MS, watchRefresh, type RefreshTargets } from './refresh';
 
 /** A page whose visibility the test sets, with the document and window as event targets. */
 function page(visible = true): RefreshTargets & { show: (v: boolean) => void; focus: () => void } {
@@ -38,7 +38,7 @@ describe("Home's refresh (DIRECTIVES 1.16)", () => {
     stop();
   });
 
-  it('stops while hidden, and refreshes at once when the page becomes visible again', () => {
+  it('stops while hidden, and refreshes once the page becomes visible again', () => {
     const p = page();
     const refresh = vi.fn();
     const stop = watchRefresh(refresh, p);
@@ -46,8 +46,30 @@ describe("Home's refresh (DIRECTIVES 1.16)", () => {
     vi.advanceTimersByTime(10 * 60_000);
     expect(refresh).not.toHaveBeenCalled();
     p.show(true);
+    vi.advanceTimersByTime(SETTLE_MS);
     expect(refresh).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(60_000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('returning to the tab (visible, then focus) refreshes once', () => {
+    const p = page(false);
+    const refresh = vi.fn();
+    const stop = watchRefresh(refresh, p);
+    expect(SETTLE_MS).toBe(250);
+    p.show(true);
+    vi.advanceTimersByTime(10);
+    p.focus();
+    vi.advanceTimersByTime(SETTLE_MS - 11);
+    expect(refresh).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // A later focus, past the window, refreshes again.
+    p.focus();
+    vi.advanceTimersByTime(SETTLE_MS);
     expect(refresh).toHaveBeenCalledTimes(2);
     stop();
   });
@@ -59,14 +81,19 @@ describe("Home's refresh (DIRECTIVES 1.16)", () => {
     vi.advanceTimersByTime(5 * 60_000);
     expect(refresh).not.toHaveBeenCalled();
     p.focus();
+    vi.advanceTimersByTime(SETTLE_MS);
     expect(refresh).toHaveBeenCalledTimes(1);
     stop();
   });
 
-  it('does nothing once stopped', () => {
+  it('does nothing once stopped, not even a refresh still waiting', () => {
     const p = page();
     const refresh = vi.fn();
-    watchRefresh(refresh, p)();
+    const stop = watchRefresh(refresh, p);
+    p.focus();
+    stop();
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(refresh).not.toHaveBeenCalled();
     p.focus();
     p.show(false);
     p.show(true);
