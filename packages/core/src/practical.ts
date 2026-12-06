@@ -25,7 +25,7 @@ export interface MoveReason {
 }
 
 /** Win probability a move must be within, in percentage points, of the best move's (DIRECTIVES.md §5.1). */
-const SOUND_MARGIN = 4;
+export const SOUND_MARGIN = 4;
 
 function byGamesThenUci(a: MoveStat, b: MoveStat): number {
   return b.games - a.games || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0);

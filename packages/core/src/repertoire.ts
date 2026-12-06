@@ -162,7 +162,7 @@ function pickLine(pick: Pick): PickLine {
 }
 
 /** Plays a UCI move from a key; `undefined` when the key or the move is not valid. */
-function playFromKey(key: PositionKey, uci: string): LineMove | undefined {
+export function playFromKey(key: PositionKey, uci: string): LineMove | undefined {
   const setup = parseFen(key);
   if (setup.isErr) return undefined;
   const pos = Chess.fromSetup(setup.value);

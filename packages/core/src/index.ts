@@ -54,3 +54,17 @@ export {
   type LogEntry,
   type SchedulerSettings,
 } from './scheduler';
+export { gradeCorrect, isSound } from './grading';
+export {
+  answerSlip,
+  orderResult,
+  playMove,
+  startItem,
+  type Effect,
+  type Item,
+  type ItemStep,
+  type OrderReply,
+  type OrderResult,
+  type RunnerState,
+  type StepMode,
+} from './runner';
